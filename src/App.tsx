@@ -67,12 +67,16 @@ export default function App() {
     mongoConfigured: boolean;
     mongoConnected: boolean;
     dbName: string;
+    statusChecked: boolean;
+    statusReachable: boolean;
   }>({
     adminConfigured: true,
     envPasscodeConfigured: false,
     mongoConfigured: false,
     mongoConnected: false,
     dbName: 'mandi_khata',
+    statusChecked: false,
+    statusReachable: true,
   });
   const [claimUsername, setClaimUsername] = useState('Admin');
   const [claimPasscode, setClaimPasscode] = useState('');
@@ -141,11 +145,23 @@ export default function App() {
             mongoConfigured: Boolean(data.mongoConfigured),
             mongoConnected: Boolean(data.mongoConnected),
             dbName: data.dbName || 'mandi_khata',
+            statusChecked: true,
+            statusReachable: true,
           });
+        } else {
+          setAuthStatus((prev) => ({
+            ...prev,
+            statusChecked: true,
+            statusReachable: false,
+          }));
         }
       })
       .catch(() => {
-        // Offline / server unavailable fallback
+        setAuthStatus((prev) => ({
+          ...prev,
+          statusChecked: true,
+          statusReachable: false,
+        }));
       });
   }, []);
 
@@ -1659,8 +1675,26 @@ export default function App() {
                         <input type="checkbox" className="rounded border-stone-300 text-blue-600 w-3.5 h-3.5" defaultChecked />
                         <span style={{ fontSize: '14px', lineHeight: '26px' }}>مجھے یاد رکھیں</span>
                       </label>
-                      <span className="text-emerald-700 font-mono text-[10px]">
-                        {authStatus.mongoConnected ? 'MongoDB Connected' : 'MongoDB Pending Config'}
+                      <span
+                        className={`font-mono text-[10px] ${
+                          !authStatus.statusChecked
+                            ? 'text-stone-500'
+                            : !authStatus.statusReachable
+                            ? 'text-rose-700'
+                            : authStatus.mongoConnected
+                            ? 'text-emerald-700'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {!authStatus.statusChecked
+                          ? 'Checking MongoDB...'
+                          : !authStatus.statusReachable
+                          ? 'Server API Offline'
+                          : authStatus.mongoConnected
+                          ? 'MongoDB Connected'
+                          : authStatus.mongoConfigured
+                          ? 'MongoDB Connection Error'
+                          : 'MongoDB Pending Config'}
                       </span>
                     </div>
 
@@ -1699,7 +1733,17 @@ export default function App() {
                 </button>
               </div>
               <div className="text-[10px] text-stone-400 font-mono text-center pt-1">
-                Database Engine: MongoDB ({authStatus.mongoConnected ? 'Connected' : authStatus.mongoConfigured ? 'Disconnected' : 'Set MONGODB_URI'})
+                Database Engine: MongoDB (
+                {!authStatus.statusChecked
+                  ? 'Checking...'
+                  : !authStatus.statusReachable
+                  ? 'API Unreachable'
+                  : authStatus.mongoConnected
+                  ? `Connected: ${authStatus.dbName}`
+                  : authStatus.mongoConfigured
+                  ? 'Connection Failed - Check URI/Atlas IP'
+                  : 'Set MONGODB_URI on Server'}
+                )
               </div>
             </div>
           </div>
