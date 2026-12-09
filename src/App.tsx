@@ -133,12 +133,18 @@ export default function App() {
     localStorage.setItem('mm_currentTenantId', currentTenantId);
   }, [currentTenantId]);
 
-  // Fetch backend MongoDB & auth bootstrap status on mount
+  // Fetch backend MongoDB & auth bootstrap status on mount (with retry for server cold-start/restart)
   useEffect(() => {
-    fetch('/api/auth/status')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data) {
+    let cancelled = false;
+    let timerId: number | undefined;
+
+    const checkAuthStatus = async (attempt = 0) => {
+      try {
+        const res = await fetch('/api/auth/status', { cache: 'no-store' });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = await res.json();
+          if (cancelled) return;
           setAuthStatus({
             adminConfigured: Boolean(data.adminConfigured),
             envPasscodeConfigured: Boolean(data.envPasscodeConfigured),
@@ -148,21 +154,29 @@ export default function App() {
             statusChecked: true,
             statusReachable: true,
           });
-        } else {
-          setAuthStatus((prev) => ({
-            ...prev,
-            statusChecked: true,
-            statusReachable: false,
-          }));
+          return;
         }
-      })
-      .catch(() => {
+      } catch {
+        // Retry below
+      }
+
+      if (cancelled) return;
+      if (attempt < 4) {
+        timerId = window.setTimeout(() => checkAuthStatus(attempt + 1), 1500);
+      } else {
         setAuthStatus((prev) => ({
           ...prev,
           statusChecked: true,
           statusReachable: false,
         }));
-      });
+      }
+    };
+
+    checkAuthStatus(0);
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
   }, []);
 
   // Keyboard shortcut (Shift + N) opens Admin verification modal rather than bypassing auth

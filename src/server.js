@@ -238,7 +238,9 @@ async function ensureFrontendBuild() {
 
 async function startServer() {
   if (isMongoConfigured()) {
-    await connectMongoDB();
+    connectMongoDB().catch((err) => {
+      console.error('Initial MongoDB connection attempt failed:', err);
+    });
   }
 
   const useViteDev = process.env.USE_VITE_DEV === 'true';
