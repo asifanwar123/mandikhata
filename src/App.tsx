@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Header from './components/Header';
 import Dashboard from './components/Dashboard';
 import CustomerSupplierManager from './components/CustomerSupplierManager';
@@ -57,14 +57,29 @@ const formatCNIC = (value: string): string => {
 };
 
 export default function App() {
-  // Authentication & PIN Code Screen Replications from screenshot
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    return localStorage.getItem('mm_isAuthenticated') === 'true';
+  // Authentication & Server Session State (Bearer token held strictly in memory)
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authRole, setAuthRole] = useState<'superadmin' | 'tenant'>('superadmin');
+  const [authStatus, setAuthStatus] = useState<{
+    adminConfigured: boolean;
+    envPasscodeConfigured: boolean;
+    mongoConfigured: boolean;
+    mongoConnected: boolean;
+    dbName: string;
+  }>({
+    adminConfigured: true,
+    envPasscodeConfigured: false,
+    mongoConfigured: false,
+    mongoConnected: false,
+    dbName: 'mandi_khata',
   });
-
-  useEffect(() => {
-    localStorage.setItem('mm_isAuthenticated', String(isAuthenticated));
-  }, [isAuthenticated]);
+  const [claimUsername, setClaimUsername] = useState('Admin');
+  const [claimPasscode, setClaimPasscode] = useState('');
+  const [claimPasscodeConfirm, setClaimPasscodeConfirm] = useState('');
+  const [claimMasterPin, setClaimMasterPin] = useState('');
+  const [claimError, setClaimError] = useState('');
+  const [isAuthLoading, setIsAuthLoading] = useState(false);
 
   const [username, setUsername] = useState('Admin');
   const [pinCode, setPinCode] = useState('');
@@ -114,10 +129,29 @@ export default function App() {
     localStorage.setItem('mm_currentTenantId', currentTenantId);
   }, [currentTenantId]);
 
-  // Hidden global keyboard shortcut key login for admin (Shift + N) without login open this application
+  // Fetch backend MongoDB & auth bootstrap status on mount
+  useEffect(() => {
+    fetch('/api/auth/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) {
+          setAuthStatus({
+            adminConfigured: Boolean(data.adminConfigured),
+            envPasscodeConfigured: Boolean(data.envPasscodeConfigured),
+            mongoConfigured: Boolean(data.mongoConfigured),
+            mongoConnected: Boolean(data.mongoConnected),
+            dbName: data.dbName || 'mandi_khata',
+          });
+        }
+      })
+      .catch(() => {
+        // Offline / server unavailable fallback
+      });
+  }, []);
+
+  // Keyboard shortcut (Shift + N) opens Admin verification modal rather than bypassing auth
   useEffect(() => {
     const handleAdminShortcut = (e: KeyboardEvent) => {
-      // Prevent triggering shortcut while typing in input fields or textareas
       const target = e.target as HTMLElement;
       if (
         target?.tagName === 'INPUT' ||
@@ -129,10 +163,7 @@ export default function App() {
 
       if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && e.key === 'N') {
         e.preventDefault();
-        setCurrentTenantId('');
-        setIsAuthenticated(true);
-        setPinError('');
-        setUsername('Admin');
+        setIsAdminAuthModalOpen(true);
       }
     };
     window.addEventListener('keydown', handleAdminShortcut);
@@ -349,10 +380,197 @@ export default function App() {
     localStorage.setItem('mm_taxRate', String(taxRate));
   }, [taxRate]);
 
-  // Synchronous sync of registered tenants
+  // Synchronous sync of registered tenants to localStorage cache
   useEffect(() => {
     localStorage.setItem('mm_registered_tenants', JSON.stringify(tenants));
   }, [tenants]);
+
+  // MongoDB hydration & bidirectional persistence sync
+  const hydratedTenantKeyRef = useRef<string | null>(null);
+  const tenantsHydratedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!isAuthenticated || !authToken || !authStatus.mongoConnected) {
+      hydratedTenantKeyRef.current = null;
+      return;
+    }
+
+    const tenantKey = currentTenantId ? `tenant_${currentTenantId}` : 'default';
+    let cancelled = false;
+
+    const loadFromMongo = async () => {
+      try {
+        const res = await fetch(`/api/db/state/${encodeURIComponent(tenantKey)}`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled) return;
+
+        if (data.exists) {
+          if (Array.isArray(data.accounts)) setAccounts(data.accounts);
+          if (Array.isArray(data.invoices)) setInvoices(data.invoices);
+          if (Array.isArray(data.purchases)) setPurchases(data.purchases);
+          if (Array.isArray(data.receipts)) setReceipts(data.receipts);
+          if (Array.isArray(data.payments)) setPayments(data.payments);
+          if (Array.isArray(data.expenses)) setExpenses(data.expenses);
+          if (Array.isArray(data.journals)) setJournals(data.journals);
+          if (Array.isArray(data.reminders)) setReminders(data.reminders);
+          if (data.settings && typeof data.settings === 'object') {
+            if (typeof data.settings.companyName === 'string') setCompanyName(data.settings.companyName);
+            if (typeof data.settings.companyAddress === 'string') setCompanyAddress(data.settings.companyAddress);
+            if (typeof data.settings.companyPhone === 'string') setCompanyPhone(data.settings.companyPhone);
+            if (typeof data.settings.companyKhataYear === 'string') setCompanyKhataYear(data.settings.companyKhataYear);
+            if (typeof data.settings.appLanguage === 'string') setAppLanguage(data.settings.appLanguage);
+            if (typeof data.settings.appTheme === 'string') setAppTheme(data.settings.appTheme);
+            if (typeof data.settings.showCurrencySign === 'boolean') setShowCurrencySign(data.settings.showCurrencySign);
+            if (typeof data.settings.currencySymbol === 'string') setCurrencySymbol(data.settings.currencySymbol);
+            if (typeof data.settings.taxRate === 'number') setTaxRate(data.settings.taxRate);
+          }
+        } else {
+          await fetch(`/api/db/state/${encodeURIComponent(tenantKey)}`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              accounts,
+              invoices,
+              purchases,
+              receipts,
+              payments,
+              expenses,
+              journals,
+              reminders,
+              settings: {
+                companyName,
+                companyAddress,
+                companyPhone,
+                companyKhataYear,
+                appLanguage,
+                appTheme,
+                showCurrencySign,
+                currencySymbol,
+                taxRate,
+              },
+            }),
+          });
+        }
+        hydratedTenantKeyRef.current = tenantKey;
+      } catch {
+        // Keep local cache active if network call fails
+      }
+    };
+
+    loadFromMongo();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, authToken, authStatus.mongoConnected, currentTenantId]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !authToken || !authStatus.mongoConnected) return;
+    const tenantKey = currentTenantId ? `tenant_${currentTenantId}` : 'default';
+    if (hydratedTenantKeyRef.current !== tenantKey) return;
+
+    const timer = setTimeout(() => {
+      fetch(`/api/db/state/${encodeURIComponent(tenantKey)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          accounts,
+          invoices,
+          purchases,
+          receipts,
+          payments,
+          expenses,
+          journals,
+          reminders,
+          settings: {
+            companyName,
+            companyAddress,
+            companyPhone,
+            companyKhataYear,
+            appLanguage,
+            appTheme,
+            showCurrencySign,
+            currencySymbol,
+            taxRate,
+          },
+        }),
+      }).catch(() => {});
+    }, 500);
+
+    return () => clearTimeout(timer);
+  }, [
+    isAuthenticated,
+    authToken,
+    authStatus.mongoConnected,
+    currentTenantId,
+    accounts,
+    invoices,
+    purchases,
+    receipts,
+    payments,
+    expenses,
+    journals,
+    reminders,
+    companyName,
+    companyAddress,
+    companyPhone,
+    companyKhataYear,
+    appLanguage,
+    appTheme,
+    showCurrencySign,
+    currencySymbol,
+    taxRate,
+  ]);
+
+  // Hydrate & sync registered tenants for superadmin
+  useEffect(() => {
+    if (!authToken || authRole !== 'superadmin' || !authStatus.mongoConnected) {
+      tenantsHydratedRef.current = false;
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/db/tenants', {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.tenants)) return;
+        if (data.tenants.length > 0) {
+          setTenants(data.tenants);
+        }
+        tenantsHydratedRef.current = true;
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, authRole, authStatus.mongoConnected]);
+
+  useEffect(() => {
+    if (!authToken || authRole !== 'superadmin' || !authStatus.mongoConnected || !tenantsHydratedRef.current) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      fetch('/api/db/tenants', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ tenants }),
+      }).catch(() => {});
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [tenants, authToken, authRole, authStatus.mongoConnected]);
 
   // Dynamic root direction (LTR/RTL) adjusting automatically based on language
   useEffect(() => {
@@ -422,8 +640,55 @@ export default function App() {
     setTenants(prev => prev.map(t => t.companyId === updatedTenant.companyId ? updatedTenant : t));
   };
 
-  // LOGIN REPLICATION (Multi-tenant company validation + Default operator login)
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  // First-run Admin Passcode Claim (when ADMIN_PASSCODE env is unset and no admin hash exists yet)
+  const handleClaimAdminPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPass = claimPasscode.trim();
+    if (cleanPass.length < 4) {
+      setClaimError('ایڈمن پاس ورڈ کم از کم 4 حروف کا ہونا چاہیے۔');
+      return;
+    }
+    if (cleanPass !== claimPasscodeConfirm.trim()) {
+      setClaimError('دونوں پاس ورڈ آپس میں میچ نہیں کر رہے۔');
+      return;
+    }
+
+    setIsAuthLoading(true);
+    setClaimError('');
+    try {
+      const res = await fetch('/api/auth/claim-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: claimUsername.trim() || 'Admin',
+          passcode: cleanPass,
+          masterPin: claimMasterPin.trim() || cleanPass,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.token) {
+        setClaimError(data.error || 'ایڈمن سیٹ اپ ناکام رہا۔');
+        return;
+      }
+      setAuthStatus((prev) => ({ ...prev, adminConfigured: true }));
+      setAuthToken(data.token);
+      setAuthRole('superadmin');
+      setCurrentTenantId('');
+      setUsername(data.displayName || claimUsername.trim() || 'Admin');
+      setIsAuthenticated(true);
+      setClaimPasscode('');
+      setClaimPasscodeConfirm('');
+      setClaimMasterPin('');
+      setPinError('');
+    } catch {
+      setClaimError('سرور سے رابطہ ممکن نہیں ہو سکا۔');
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  // LOGIN REPLICATION (Server-verified Admin + MongoDB-backed multi-tenant authentication)
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanUser = enteredUsername.trim();
     const cleanPass = enteredPassword.trim();
@@ -433,37 +698,63 @@ export default function App() {
       return;
     }
 
-    // Default built-in Administrator account
-    if (
-      (cleanUser.toLowerCase() === 'admin' || cleanUser === 'ایڈمن') && 
-      (cleanPass === '1558' || cleanPass.toLowerCase() === 'admin')
-    ) {
-      setCurrentTenantId('');
-      setIsAuthenticated(true);
-      setPinError('');
-      setUsername('Admin');
-      return;
-    }
+    setIsAuthLoading(true);
+    setPinError('');
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleanUser, password: cleanPass }),
+      });
+      const data = await res.json();
 
-    // Dynamic Multi-tenant authentication check
-    const matchedTenant = tenants.find(
-      t => t.username.toLowerCase() === cleanUser.toLowerCase() && t.passwordConfirm === cleanPass
-    );
+      if (res.ok && data.token) {
+        setAuthToken(data.token);
+        setAuthRole(data.role === 'tenant' ? 'tenant' : 'superadmin');
+        setCurrentTenantId(data.tenantId || '');
+        if (data.tenant) {
+          setCompanyName(data.tenant.companyName);
+          setCompanyAddress((data.tenant.address || '') + (data.tenant.city ? '، ' + data.tenant.city : ''));
+          setCompanyPhone(data.tenant.ownerPhone || '');
+          setAppLanguage(data.tenant.preferredLanguage || 'Urdu');
+          setCurrencySymbol(data.tenant.preferredCurrency === 'PKR' ? 'Rs' : 'US $');
+        }
+        setIsAuthenticated(true);
+        setPinError('');
+        setUsername(data.displayName || cleanUser);
+        return;
+      }
 
-    if (matchedTenant) {
-      setCurrentTenantId(matchedTenant.companyId);
-      // Swapping business branding configurations dynamically!
-      setCompanyName(matchedTenant.companyName);
-      setCompanyAddress(matchedTenant.address + '، ' + matchedTenant.city);
-      setCompanyPhone(matchedTenant.ownerPhone);
-      setAppLanguage(matchedTenant.preferredLanguage);
-      setCurrencySymbol(matchedTenant.preferredCurrency === 'PKR' ? 'Rs' : 'US $');
-      
-      setIsAuthenticated(true);
-      setPinError('');
-      setUsername(matchedTenant.ownerName);
-    } else {
-      setPinError('غلط صارف نام یا پاس ورڈ درج کیا گیا ہے۔ (ڈیفالٹ اشارہ: admin / 1558)');
+      if (data?.needsSetup) {
+        setAuthStatus((prev) => ({ ...prev, adminConfigured: false }));
+        setPinError('پہلی بار استعمال کیلئے نیچے یا اوپر ایڈمن پاس ورڈ سیٹ کریں۔');
+        return;
+      }
+
+      // Offline fallback ONLY for local non-MongoDB tenants when MongoDB is not connected
+      if (!authStatus.mongoConnected && cleanUser.toLowerCase() !== 'admin' && cleanUser !== 'ایڈمن') {
+        const matchedTenant = tenants.find(
+          (t) => t.username.toLowerCase() === cleanUser.toLowerCase() && t.passwordConfirm === cleanPass
+        );
+        if (matchedTenant) {
+          setCurrentTenantId(matchedTenant.companyId);
+          setCompanyName(matchedTenant.companyName);
+          setCompanyAddress(matchedTenant.address + '، ' + matchedTenant.city);
+          setCompanyPhone(matchedTenant.ownerPhone);
+          setAppLanguage(matchedTenant.preferredLanguage);
+          setCurrencySymbol(matchedTenant.preferredCurrency === 'PKR' ? 'Rs' : 'US $');
+          setIsAuthenticated(true);
+          setPinError('');
+          setUsername(matchedTenant.ownerName);
+          return;
+        }
+      }
+
+      setPinError('غلط صارف نام یا پاس ورڈ درج کیا گیا ہے۔');
+    } catch {
+      setPinError('لاگ ان سرور سے رابطہ ممکن نہیں ہو سکا۔');
+    } finally {
+      setIsAuthLoading(false);
     }
   };
 
@@ -646,6 +937,7 @@ export default function App() {
             <button
               onClick={() => {
                 setCurrentTenantId('');
+                setAuthToken(null);
                 setIsAuthenticated(false);
                 setPinCode('');
                 setCurrentTab('dashboard');
@@ -808,8 +1100,19 @@ export default function App() {
           createdAt: new Date().toLocaleDateString()
         };
 
-        // Save
-        const updated = [...tenants, newCompany];
+        // Save to MongoDB if superadmin session is active
+        if (authToken && authRole === 'superadmin') {
+          fetch('/api/db/tenants/register', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify(newCompany),
+          }).catch(() => {});
+        }
+
+        const updated = [...tenants, { ...newCompany, passwordConfirm: '••••••••' }];
         setTenants(updated);
         localStorage.setItem('mm_registered_tenants', JSON.stringify(updated));
 
@@ -1244,86 +1547,159 @@ export default function App() {
                 <p className="text-xs text-stone-500 font-medium">اکاؤنٹ تک رسائی حاصل کریں۔</p>
               </div>
 
-              {/* Login error alerts */}
-              {pinError && (
-                <div className="bg-rose-50 border border-rose-200 text-rose-800 p-3 rounded-xl text-xs font-bold leading-normal animate-shake">
-                  {pinError}
-                </div>
-              )}
-
-              {/* Form inputs */}
-              <form onSubmit={handleLoginSubmit} className="space-y-4">
-                <div className="space-y-1">
-                  <label className="block text-xs font-bold text-stone-700">صارف کا نام (Username) :</label>
-                  <div className="relative">
+              {/* First-Run Admin Passcode Setup when neither ADMIN_PASSCODE env nor claimed hash exists */}
+              {!authStatus.adminConfigured ? (
+                <form onSubmit={handleClaimAdminPasscode} className="space-y-4 bg-emerald-50 border border-emerald-200 p-4 rounded-2xl">
+                  <div className="space-y-1">
+                    <span className="text-xs font-black text-emerald-900 block">پہلی بار ایڈمن پاس ورڈ سیٹ کریں (First-Run Setup)</span>
+                    <p className="text-[11px] text-emerald-700 leading-relaxed">
+                      سسٹم میں ابھی ایڈمن پاس ورڈ محفوظ نہیں ہے۔ اپنا مستقل ایڈمن پاس ورڈ منتخب کریں (MongoDB / سرور پر محفوظ ہیش ہوگا)۔
+                    </p>
+                  </div>
+                  {claimError && (
+                    <div className="bg-rose-50 border border-rose-200 text-rose-800 p-2.5 rounded-xl text-xs font-bold">
+                      {claimError}
+                    </div>
+                  )}
+                  <div className="space-y-2">
                     <input
                       type="text"
-                      placeholder="اپنا صارف نام درج کریں..."
-                      value={enteredUsername}
-                      onChange={(e) => setEnteredUsername(e.target.value)}
-                      className="w-full p-3 pr-12 h-[70px] border-2 border-stone-200 rounded-xl text-xs outline-none focus:border-blue-600 text-left font-sans text-stone-800"
+                      placeholder="ایڈمن یوزرنیم (ڈیفالٹ: Admin)"
+                      value={claimUsername}
+                      onChange={(e) => setClaimUsername(e.target.value)}
+                      className="w-full p-3 border-2 border-emerald-300 rounded-xl text-xs outline-none focus:border-emerald-600 text-left font-mono bg-white"
                       required
-                      autoFocus
                     />
-                    <User className="w-4 h-4 text-stone-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="block text-xs font-bold text-stone-700">پاس ورڈ یا پن کوڈ :</label>
-                  <div className="relative">
                     <input
-                      type={showPassword ? 'text' : 'password'}
-                      placeholder="سیکورٹی پن کوڈ درج کریں..."
-                      value={enteredPassword}
-                      onChange={(e) => setEnteredPassword(e.target.value)}
-                      className="w-full p-3 pl-14 pr-12 h-[70px] border-2 border-stone-200 rounded-xl text-xs outline-none focus:border-blue-600 text-left font-mono text-stone-900"
+                      type="password"
+                      placeholder="نیا ایڈمن پاس ورڈ درج کریں (کم از کم 4 حروف)"
+                      value={claimPasscode}
+                      onChange={(e) => setClaimPasscode(e.target.value)}
+                      className="w-full p-3 border-2 border-emerald-300 rounded-xl text-xs outline-none focus:border-emerald-600 text-left font-mono bg-white"
                       required
                     />
-                    {/* The SHOW/HIDE toggle perfectly replicated with icons! */}
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-[#0fe6fa] transition-colors cursor-pointer"
-                      title={showPassword ? "چھپائیں" : "دکھائیں"}
-                    >
-                      {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                    </button>
-                    <Key className="w-4 h-4 ml-0 pl-0 text-stone-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      placeholder="پاس ورڈ کی تصدیق کریں"
+                      value={claimPasscodeConfirm}
+                      onChange={(e) => setClaimPasscodeConfirm(e.target.value)}
+                      className="w-full p-3 border-2 border-emerald-300 rounded-xl text-xs outline-none focus:border-emerald-600 text-left font-mono bg-white"
+                      required
+                    />
+                    <input
+                      type="password"
+                      placeholder="ماسٹر پن کوڈ (اختیاری - خالی چھوڑنے پر پاس ورڈ ہی پن ہوگا)"
+                      value={claimMasterPin}
+                      onChange={(e) => setClaimMasterPin(e.target.value)}
+                      className="w-full p-3 border-2 border-emerald-300 rounded-xl text-xs outline-none focus:border-emerald-600 text-left font-mono bg-white"
+                    />
                   </div>
-                </div>
+                  <button
+                    type="submit"
+                    disabled={isAuthLoading}
+                    className="w-full h-[46px] bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-black text-sm transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    {isAuthLoading ? 'محفوظ ہو رہا ہے...' : 'ایڈمن پاس ورڈ سیٹ کریں اور داخل ہوں'}
+                  </button>
+                </form>
+              ) : (
+                <>
+                  {/* Login error alerts */}
+                  {pinError && (
+                    <div className="bg-rose-50 border border-rose-200 text-rose-800 p-3 rounded-xl text-xs font-bold leading-normal animate-shake">
+                      {pinError}
+                    </div>
+                  )}
 
-                {/* Sub features row */}
-                <div className="flex justify-between items-center pt-1 text-[11px] font-bold text-stone-600">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input type="checkbox" className="rounded border-stone-300 text-blue-600 w-3.5 h-3.5" defaultChecked />
-                    <span style={{ fontSize: '14px', lineHeight: '26px' }}>مجھے یاد رکھیں</span>
-                  </label>
-                  <span className="text-stone-400">بغیر انٹرنیٹ کے بھی رسائی</span>
-                </div>
+                  {/* Form inputs */}
+                  <form onSubmit={handleLoginSubmit} className="space-y-4">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-bold text-stone-700">صارف کا نام (Username) :</label>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          placeholder="اپنا صارف نام درج کریں..."
+                          value={enteredUsername}
+                          onChange={(e) => setEnteredUsername(e.target.value)}
+                          className="w-full p-3 pr-12 h-[70px] border-2 border-stone-200 rounded-xl text-xs outline-none focus:border-blue-600 text-left font-sans text-stone-800"
+                          required
+                          autoFocus
+                        />
+                        <User className="w-4 h-4 text-stone-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                      </div>
+                    </div>
 
-                {/* Submit button following the design block */}
-                <button
-                  type="submit"
-                  className="w-full h-[52px] mt-6 text-center text-[18px] bg-[#0fe6fa] hover:bg-[#0dd4e8] text-stone-950 rounded-lg font-black transition-all shadow-md active:scale-[0.98] cursor-pointer flex items-center justify-center leading-none"
-                >
-                  لاگن ہوں
-                </button>
-              </form>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-bold text-stone-700">پاس ورڈ یا پن کوڈ :</label>
+                      <div className="relative">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          placeholder="سیکورٹی پن کوڈ درج کریں..."
+                          value={enteredPassword}
+                          onChange={(e) => setEnteredPassword(e.target.value)}
+                          className="w-full p-3 pl-14 pr-12 h-[70px] border-2 border-stone-200 rounded-xl text-xs outline-none focus:border-blue-600 text-left font-mono text-stone-900"
+                          required
+                        />
+                        {/* The SHOW/HIDE toggle perfectly replicated with icons! */}
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword(!showPassword)}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-[#0fe6fa] transition-colors cursor-pointer"
+                          title={showPassword ? "چھپائیں" : "دکھائیں"}
+                        >
+                          {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                        </button>
+                        <Key className="w-4 h-4 ml-0 pl-0 text-stone-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                      </div>
+                    </div>
+
+                    {/* Sub features row */}
+                    <div className="flex justify-between items-center pt-1 text-[11px] font-bold text-stone-600">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" className="rounded border-stone-300 text-blue-600 w-3.5 h-3.5" defaultChecked />
+                        <span style={{ fontSize: '14px', lineHeight: '26px' }}>مجھے یاد رکھیں</span>
+                      </label>
+                      <span className="text-emerald-700 font-mono text-[10px]">
+                        {authStatus.mongoConnected ? 'MongoDB Connected' : 'MongoDB Pending Config'}
+                      </span>
+                    </div>
+
+                    {/* Submit button following the design block */}
+                    <button
+                      type="submit"
+                      disabled={isAuthLoading}
+                      className="w-full h-[52px] mt-6 text-center text-[18px] bg-[#0fe6fa] hover:bg-[#0dd4e8] text-stone-950 rounded-lg font-black transition-all shadow-md active:scale-[0.98] cursor-pointer flex items-center justify-center leading-none disabled:opacity-60"
+                    >
+                      {isAuthLoading ? 'تصدیق جاری ہے...' : 'لاگن ہوں'}
+                    </button>
+                  </form>
+                </>
+              )}
             </div>
 
             {/* BOTTOM SPECIAL FEATURES OPTION SETS */}
             <div className="border-t pt-4 mt-6 flex flex-col gap-2">
-              <span className="text-xs text-stone-500 font-medium block">نئی رجسٹریشن کے لئے ایڈمن سے رابطہ کریں</span>
-              <button
-                onClick={() => setIsAdminAuthModalOpen(true)}
-                className="w-full bg-blue-50 hover:bg-blue-100/90 border border-blue-200 text-blue-950 font-bold py-3 px-4 rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all active:scale-[0.98] select-none text-center"
-              >
-                <ShieldCheck className="w-4 h-4 text-blue-800" />
-                <span>Admin Panel</span>
-              </button>
+              <span className="text-xs text-stone-500 font-medium block">نئی رجسٹریشن یا سسٹم کنٹرول</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsPinPromptOpen(true)}
+                  className="w-full bg-emerald-50 hover:bg-emerald-100/90 border border-emerald-200 text-emerald-950 font-bold py-3 px-4 rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all active:scale-[0.98] select-none text-center"
+                >
+                  <Key className="w-4 h-4 text-emerald-800" />
+                  <span>نیا ادارہ رجسٹریشن (Master PIN)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAdminAuthModalOpen(true)}
+                  className="w-full bg-blue-50 hover:bg-blue-100/90 border border-blue-200 text-blue-950 font-bold py-3 px-4 rounded-lg text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all active:scale-[0.98] select-none text-center"
+                >
+                  <ShieldCheck className="w-4 h-4 text-blue-800" />
+                  <span>Admin Panel</span>
+                </button>
+              </div>
               <div className="text-[10px] text-stone-400 font-mono text-center pt-1">
-                سافٹ ویئر کے ڈیفالٹ داخلہ لاگ ان کریڈنشلز: admin / 1558
+                Database Engine: MongoDB ({authStatus.mongoConnected ? 'Connected' : authStatus.mongoConfigured ? 'Disconnected' : 'Set MONGODB_URI'})
               </div>
             </div>
           </div>
@@ -1362,16 +1738,30 @@ export default function App() {
                 )}
 
                 <form 
-                  onSubmit={(e) => {
+                  onSubmit={async (e) => {
                     e.preventDefault();
-                    // Check pin code (type is password / must hide)
-                    if (masterPinInput === 'Fozia@sif1234') {
-                      setIsPinPromptOpen(false);
-                      setIsNewRegistrationOpen(true);
-                      setMasterPinInput('');
-                      setMasterPinError('');
-                    } else {
-                      setMasterPinError('غلط ماسٹر پن کوڈ درج کیا گیا ہے! فوزیہ کلاؤڈ رجسٹریشن پاس ورڈ درج کریں یا لائسنس کے لیے ڈویلپر سے رابطہ کریں: 0300-8885072');
+                    setMasterPinError('');
+                    try {
+                      const res = await fetch('/api/auth/verify-admin', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ passcode: masterPinInput }),
+                      });
+                      const data = await res.json();
+                      if (res.ok && data.ok) {
+                        if (data.token) {
+                          setAuthToken(data.token);
+                          setAuthRole('superadmin');
+                        }
+                        setIsPinPromptOpen(false);
+                        setIsNewRegistrationOpen(true);
+                        setMasterPinInput('');
+                        setMasterPinError('');
+                      } else {
+                        setMasterPinError(data.error || 'غلط ماسٹر پن کوڈ درج کیا گیا ہے!');
+                      }
+                    } catch {
+                      setMasterPinError('سرور سے تصدیق ممکن نہیں ہو سکی۔');
                     }
                   }}
                   className="space-y-4"
@@ -1451,15 +1841,32 @@ export default function App() {
                 )}
 
                 <form 
-                  onSubmit={(e) => {
+                  onSubmit={async (e) => {
                     e.preventDefault();
-                    if (adminPinInput === 'Fozia@sif1234') {
-                      setIsAdminAuthModalOpen(false);
-                      setAdminPinInput('');
-                      setAdminPinError('');
-                      setIsAdminPanelOpen(true);
-                    } else {
-                      setAdminPinError('غلط ماسٹر پن کوڈ درج کیا گیا ہے!');
+                    setAdminPinError('');
+                    try {
+                      const endpoint = authStatus.adminConfigured ? '/api/auth/verify-admin' : '/api/auth/claim-admin';
+                      const res = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ passcode: adminPinInput }),
+                      });
+                      const data = await res.json();
+                      if (res.ok && data.ok) {
+                        setAuthStatus((prev) => ({ ...prev, adminConfigured: true }));
+                        if (data.token) {
+                          setAuthToken(data.token);
+                          setAuthRole('superadmin');
+                        }
+                        setIsAdminAuthModalOpen(false);
+                        setAdminPinInput('');
+                        setAdminPinError('');
+                        setIsAdminPanelOpen(true);
+                      } else {
+                        setAdminPinError(data.error || 'غلط ماسٹر پن کوڈ درج کیا گیا ہے!');
+                      }
+                    } catch {
+                      setAdminPinError('سرور سے تصدیق ممکن نہیں ہو سکی۔');
                     }
                   }}
                   className="space-y-4"
@@ -1512,6 +1919,12 @@ export default function App() {
             setUsername={setUsername}
             setCurrentTab={setCurrentTab}
             onClose={() => setIsAdminPanelOpen(false)}
+            authToken={authToken}
+            onAdminTokenUpdated={(token, updatedName) => {
+              setAuthToken(token);
+              setAuthRole('superadmin');
+              setUsername(updatedName);
+            }}
           />
         )}
       </div>
@@ -2333,15 +2746,32 @@ export default function App() {
               )}
 
               <form 
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  if (adminPinInput === 'Fozia@sif1234') {
-                    setIsAdminAuthModalOpen(false);
-                    setAdminPinInput('');
-                    setAdminPinError('');
-                    setIsAdminPanelOpen(true);
-                  } else {
-                    setAdminPinError('غلط ماسٹر پن کوڈ درج کیا گیا ہے!');
+                  setAdminPinError('');
+                  try {
+                    const endpoint = authStatus.adminConfigured ? '/api/auth/verify-admin' : '/api/auth/claim-admin';
+                    const res = await fetch(endpoint, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ passcode: adminPinInput }),
+                    });
+                    const data = await res.json();
+                    if (res.ok && data.ok) {
+                      setAuthStatus((prev) => ({ ...prev, adminConfigured: true }));
+                      if (data.token) {
+                        setAuthToken(data.token);
+                        setAuthRole('superadmin');
+                      }
+                      setIsAdminAuthModalOpen(false);
+                      setAdminPinInput('');
+                      setAdminPinError('');
+                      setIsAdminPanelOpen(true);
+                    } else {
+                      setAdminPinError(data.error || 'غلط ماسٹر پن کوڈ درج کیا گیا ہے!');
+                    }
+                  } catch {
+                    setAdminPinError('سرور سے تصدیق ممکن نہیں ہو سکی۔');
                   }
                 }}
                 className="space-y-4"
@@ -2394,6 +2824,12 @@ export default function App() {
           setUsername={setUsername}
           setCurrentTab={setCurrentTab}
           onClose={() => setIsAdminPanelOpen(false)}
+          authToken={authToken}
+          onAdminTokenUpdated={(token, updatedName) => {
+            setAuthToken(token);
+            setAuthRole('superadmin');
+            setUsername(updatedName);
+          }}
         />
       )}
 

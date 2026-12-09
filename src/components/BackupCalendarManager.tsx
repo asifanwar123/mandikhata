@@ -67,73 +67,84 @@ interface BackupCalendarManagerProps {
   onUpdateTenantProfile?: (updatedTenant: RegisteredCompany) => void;
 }
 
-const SAAS_STRUCTURE_CODE = `mandi-khata-saas-core/
-├── prisma/                 # ORM schema models
-│   └── schema.prisma       # Tenant and Ledger relation models
+const SAAS_STRUCTURE_CODE = `mandi-khata-mongodb-core/
 ├── src/
-│   ├── app/                # Next.js App Router UI
-│   │   ├── (auth)/         # Login, Registration pages
-│   │   ├── (dashboard)/    # Dynamic Tenant Dashboard
-│   │   └── api/            # API Router proxy endpoints
-│   ├── components/         # Shared UI Widgets (Bibi, Roznamcha)
-│   ├── hooks/              # Custom Syncing & offline hooks
-│   ├── lib/                # db client details, utils
-│   └── middleware.ts       # Tenant sub-domain routing middleware
-├── package.json
-└── tailwind.config.ts`;
+│   ├── db/
+│   │   └── mongodb.js      # MongoDB connection pool, indexes & BSON sanitizer
+│   ├── server.js           # Express API routes (/api/auth/*, /api/db/*) + SPA host
+│   ├── components/         # Shared UI Widgets (Khata, Roznamcha, Backup, Admin)
+│   ├── utils/              # Urdu data seeders & formatters
+│   └── App.tsx             # Authenticated MongoDB client sync & state
+├── .env.example            # MONGODB_URI, MONGODB_DB_NAME, ADMIN_PASSCODE
+└── package.json`;
 
-const SAAS_SQL_SCHEMA = `CREATE TYPE business_type_enum AS ENUM (
-  'Sabzi Mandi Commission Agent', 
-  'Wholesaler', 
-  'Retailer', 
-  'Trader'
-);
+const SAAS_MONGODB_SCHEMA = `// MongoDB Collections & Indexes (mandi_khata)
 
-CREATE TABLE tenants (
-  id VARCHAR(50) PRIMARY KEY,
-  company_name VARCHAR(255) NOT NULL,
-  business_type business_type_enum NOT NULL,
-  registration_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-  owner_name VARCHAR(150),
-  owner_phone VARCHAR(50) NOT NULL,
-  security_pin VARCHAR(255) NOT NULL,
-  expiry_date DATE NOT NULL,
-  subscription_code VARCHAR(30) UNIQUE NOT NULL,
-  status VARCHAR(20) DEFAULT 'Active',
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
+// 1. Collection: app_tenants
+{
+  _id: ObjectId,
+  companyId: String,          // Unique index
+  companyName: String,
+  businessType: "Sabzi Mandi Commission Agent" | "Wholesaler" | "Retailer" | "Trader",
+  ownerName: String,
+  ownerPhone: String,
+  username: String,
+  passwordHash: String,       // scrypt salt:hash (never plaintext)
+  subscriptionCode: String,
+  subscriptionPlan: String,
+  status: "trial" | "active" | "expired",
+  createdAt: String,
+  updatedAt: Date
+}
 
-CREATE TABLE users (
-  id SERIAL PRIMARY KEY,
-  tenant_id VARCHAR(50) REFERENCES tenants(id) ON DELETE CASCADE,
-  username VARCHAR(100) NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  role_type VARCHAR(30) DEFAULT 'Staff',
-  is_active BOOLEAN DEFAULT TRUE,
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(tenant_id, username)
-);`;
+// 2. Collection: tenant_states
+{
+  _id: ObjectId,
+  tenantKey: String,          // Unique index ("default" or "tenant_<companyId>")
+  state: {
+    accounts: Array,
+    invoices: Array,
+    purchases: Array,
+    receipts: Array,
+    payments: Array,
+    expenses: Array,
+    journals: Array,
+    reminders: Array,
+    settings: Object
+  },
+  updatedAt: Date
+}
 
-const SAAS_JWT_CODE = `import jwt from 'jsonwebtoken';
-import bcrypt from 'bcryptjs';
+// 3. Collection: app_config
+{
+  _id: ObjectId,
+  key: String,                // Unique index (e.g., "admin_passcode")
+  passcodeHash: String,       // scrypt hash
+  updatedAt: Date
+}`;
 
-export const generateToken = (payload: { userId: number; tenantId: string }) => {
-  return jwt.sign(payload, process.env.JWT_SECRET || 'secret123', { expiresIn: '30d' });
+const SAAS_AUTH_CODE = `import crypto from 'crypto';
+import { connectMongoDB, sanitizeForMongo } from './db/mongodb.js';
+
+const getSessionSecret = () => {
+  if (!process.env.SESSION_SECRET) {
+    throw new Error('SESSION_SECRET environment variable must be configured.');
+  }
+  return process.env.SESSION_SECRET;
 };
 
-export const authenticateTenant = async (req: any, res: any, next: any) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'منسوخ رسائی! ٹوکن غائب ہے۔' });
+export const authenticateTenant = async (req, res, next) => {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'منسوخ رسائی! سیشن ٹوکن غائب ہے۔' });
   }
-  const token = authHeader.split(' ')[1];
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret123') as { userId: number; tenantId: string };
-    req.user = decoded;
-    next();
-  } catch (error) {
-    return res.status(403).json({ error: 'غیر معتبر سیشن ٹوکن!' });
+  const token = authHeader.slice(7);
+  // Verify HMAC-SHA256 signed token against getSessionSecret()
+  req.user = verifySignedToken(token, getSessionSecret());
+  if (!req.user) {
+    return res.status(403).json({ error: 'غیر معتبر یا زائد المیعاد سیشن ٹوکن!' });
   }
+  next();
 };`;
 
 const SAAS_ADMIN_PROMPT = `Act as an expert frontend engineer. Generate a high-fidelity Super Admin control panel dashboard for the "Mandi Khata" Sabzi Mandi multi-tenant SaaS application.
@@ -251,6 +262,27 @@ export default function BackupCalendarManager({
   });
   const [gdriveFiles, setGdriveFiles] = useState<any[]>([]);
   const [isLoadingGdriveFiles, setIsLoadingGdriveFiles] = useState(false);
+  const [mongoHealth, setMongoHealth] = useState<{ configured: boolean; connected: boolean; dbName: string } | null>(null);
+
+  React.useEffect(() => {
+    if (activeTab !== 'backup') return;
+    let cancelled = false;
+    fetch('/api/health')
+      .then((res) => res.ok ? res.json() : null)
+      .then((data) => {
+        if (!cancelled && data) {
+          setMongoHealth({
+            configured: Boolean(data.mongoConfigured),
+            connected: Boolean(data.mongoConnected),
+            dbName: data.dbName || 'mandi_khata',
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab]);
 
   React.useEffect(() => {
     localStorage.setItem('mm_backup_pref', backupOption);
@@ -789,6 +821,22 @@ export default function BackupCalendarManager({
               <p className="text-xs text-stone-500 max-w-md mx-auto leading-relaxed">
                 اپنے منڈی اور آڑھت اکاؤنٹ کا تمام ڈیٹا محفوظ کلاؤڈ میں سنکرونائز کریں۔ کسی بھی حادثاتی خامی یا کمپیوٹر فارمیٹ ہونے کی صورت میں سیکنڈز میں بحالی ممکن ہے۔
               </p>
+              {mongoHealth && (
+                <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-lg text-[11px] font-bold border ${
+                  mongoHealth.connected
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                }`}>
+                  <Database className="w-3.5 h-3.5" />
+                  <span>
+                    {mongoHealth.connected
+                      ? `MongoDB منسلک ہے (${mongoHealth.dbName})`
+                      : mongoHealth.configured
+                      ? 'MongoDB کنکشن زیرِ التواء ہے'
+                      : 'MongoDB کیلئے سرور پر MONGODB_URI ترتیب دیں (ابھی لوکل کیش فعال ہے)'}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Storage Priority Chooser Options */}
@@ -1184,23 +1232,35 @@ export default function BackupCalendarManager({
                       )}
 
                       <div className="space-y-1.5 text-right">
-                        <label className="block text-xs font-bold text-stone-600">سیکیورٹی پن درج کریں (Hint: 8885072)</label>
+                        <label className="block text-xs font-bold text-stone-600">ماسٹر پن کوڈ درج کریں (Master PIN)</label>
                         <input
                           type="password"
                           value={securityPin}
                           onChange={(e) => setSecurityPin(e.target.value)}
-                          placeholder="******"
+                          placeholder="••••••"
                           className="w-full text-center p-2 border rounded font-mono text-stone-850 tracking-widest focus:border-[#8DB600] focus:ring-1 focus:ring-[#8DB600] outline-none"
                         />
                       </div>
 
                       <button
-                        onClick={() => {
-                          if (securityPin === '8885072' || securityPin === 'admin') {
-                            setIsPinCorrect(true);
-                            setPinError('');
-                          } else {
-                            setPinError('غیر معتبر پن کوڈ درج کیا گیا ہے۔ دوبارہ ٹرائے کریں!');
+                        type="button"
+                        onClick={async () => {
+                          setPinError('');
+                          try {
+                            const res = await fetch('/api/auth/verify-admin', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ passcode: securityPin }),
+                            });
+                            const data = await res.json();
+                            if (res.ok && data.ok) {
+                              setIsPinCorrect(true);
+                              setPinError('');
+                            } else {
+                              setPinError(data.error || 'غیر معتبر ماسٹر پن کوڈ درج کیا گیا ہے۔ دوبارہ ٹرائے کریں!');
+                            }
+                          } catch {
+                            setPinError('سرور سے تصدیق ممکن نہیں ہو سکی۔');
                           }
                         }}
                         className="bg-[#8DB600] hover:bg-[#7BA100] text-white text-xs font-bold px-4 py-2 rounded shadow cursor-pointer transition-colors w-full"
@@ -1728,7 +1788,7 @@ export default function BackupCalendarManager({
                   <div className="p-4 bg-emerald-50 border border-emerald-150 rounded-xl text-emerald-950 space-y-2 leading-relaxed">
                     <p className="font-bold text-sm">💻 منڈی کھاتہ کلاؤڈ ہائبرڈ ڈویلپمنٹ بلیو پرنٹس:</p>
                     <p className="text-[11px] font-medium text-stone-700">
-                      یہ مینیو خصوصی طور پر سافٹ ویئر آرکیٹیکٹس اور فل اسٹیک ڈویلپرز کے لیے تیار کیا گیا ہے۔ ساس (SaaS) کلاؤڈ بیسڈ ملٹی ٹیننٹ ڈیٹا بیس اسکیما، جے ڈبلیو ٹی (JWT) ٹوکن تصدیق کا طریقہ اور نیکسٹ جے ایس (Next.js) ہائبرڈ فائل اسٹرکچر مندرجہ ذیل جدولوں میں موجود ہے۔ آپ اس کو براہِ راست کاپی کر کے اپنے نئے پروجیکٹ میں شامل کر سکتے ہیں۔
+                      یہ مینیو خصوصی طور پر سافٹ ویئر آرکیٹیکٹس اور فل اسٹیک ڈویلپرز کے لیے تیار کیا گیا ہے۔ MongoDB ملٹی ٹیننٹ کلیکشن اسکیما، سیشن ٹوکن تصدیق کا طریقہ اور ایکسپریس (Express + MongoDB) فائل اسٹرکچر مندرجہ ذیل جدولوں میں موجود ہے۔
                     </p>
                   </div>
 
@@ -1737,139 +1797,36 @@ export default function BackupCalendarManager({
                     <div className="bg-stone-100 p-3 border-b flex justify-between items-center text-[10px]">
                       <button 
                         onClick={() => {
-                          const codeText = `CREATE TYPE business_type_enum AS ENUM (
-  'Sabzi Mandi Commission Agent', 
-  'Wholesaler', 
-  'Retailer', 
-  'Trader'
-);
-
-CREATE TABLE tenants (
-  id VARCHAR(50) PRIMARY KEY,
-  company_name VARCHAR(255) NOT NULL,
-  business_type business_type_enum NOT NULL,
-  registration_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-  owner_name VARCHAR(150),
-  owner_phone VARCHAR(50) NOT NULL,
-  security_pin VARCHAR(255) NOT NULL,
-  expiry_date DATE NOT NULL,
-  subscription_code VARCHAR(30) UNIQUE NOT NULL,
-  status VARCHAR(20) DEFAULT 'Active',
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE users (
-  id SERIAL PRIMARY KEY,
-  tenant_id VARCHAR(50) REFERENCES tenants(id) ON DELETE CASCADE,
-  username VARCHAR(100) NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  role_type VARCHAR(30) DEFAULT 'Staff',
-  is_active BOOLEAN DEFAULT TRUE,
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(tenant_id, username)
-);`;
-                          navigator.clipboard.writeText(codeText);
-                          alert('ڈیٹا بیس اسکیما کامیابی سے کلپ بورڈ پر کاپی ہو گیا ہے!');
+                          navigator.clipboard.writeText(SAAS_MONGODB_SCHEMA);
+                          alert('MongoDB اسکیما کامیابی سے کلپ بورڈ پر کاپی ہو گیا ہے!');
                         }}
                         className="bg-stone-200 hover:bg-stone-300 px-3 py-1 rounded font-bold cursor-pointer transition text-stone-700"
                       >
-                        کاپی کریں (Copy Schema)
+                        کاپی کریں (Copy MongoDB Schema)
                       </button>
-                      <span className="font-bold font-mono text-stone-600">🧠 1. Cloud Database Schema (PostgreSQL DDL)</span>
+                      <span className="font-bold font-mono text-stone-600">🧠 1. Cloud Database Schema (MongoDB Collections)</span>
                     </div>
                     <pre className="p-4 bg-stone-900 text-stone-200 text-[10px] overflow-x-auto text-left font-mono leading-relaxed max-h-72">
-{`-- PostgreSQL Production-Ready Multi-Tenant Schema
-CREATE TYPE business_type_enum AS ENUM (
-  'Sabzi Mandi Commission Agent', 
-  'Wholesaler', 
-  'Retailer', 
-  'Trader'
-);
-
-CREATE TABLE tenants (
-  id VARCHAR(50) PRIMARY KEY,
-  company_name VARCHAR(255) NOT NULL,
-  business_type business_type_enum NOT NULL,
-  registration_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-  owner_name VARCHAR(150),
-  owner_phone VARCHAR(50) NOT NULL,
-  security_pin VARCHAR(255) NOT NULL, -- Master authorization PIN
-  expiry_date DATE NOT NULL,
-  subscription_code VARCHAR(30) UNIQUE NOT NULL,
-  status VARCHAR(20) DEFAULT 'Active', -- Active, Suspended, Expired
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE users (
-  id SERIAL PRIMARY KEY,
-  tenant_id VARCHAR(50) REFERENCES tenants(id) ON DELETE CASCADE,
-  username VARCHAR(100) NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  role_type VARCHAR(30) DEFAULT 'Staff', -- Admin, Staff, Viewer
-  is_active BOOLEAN DEFAULT TRUE,
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(tenant_id, username)
-);`}
+{SAAS_MONGODB_SCHEMA}
                     </pre>
                   </div>
 
-                  {/* 2. JWT Flow Code */}
+                  {/* 2. Auth Flow Code */}
                   <div className="bg-white border rounded-xl overflow-hidden shadow-sm">
                     <div className="bg-stone-100 p-3 border-b flex justify-between items-center text-[10px]">
                       <button 
                         onClick={() => {
-                          const codeText = `import jwt from 'jsonwebtoken';
-import bcrypt from 'bcryptjs';
-
-export const generateToken = (payload: { userId: number; tenantId: string }) => {
-  return jwt.sign(payload, process.env.JWT_SECRET || 'secret123', { expiresIn: '30d' });
-};
-
-export const authenticateTenant = async (req: any, res: any, next: any) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'منسوخ رسائی! ٹوکن غائب ہے۔' });
-  }
-  const token = authHeader.split(' ')[1];
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret123') as { userId: number; tenantId: string };
-    req.user = decoded;
-    next();
-  } catch (error) {
-    return res.status(403).json({ error: 'غیر معتبر سیشن ٹوکن!' });
-  }
-};`;
-                          navigator.clipboard.writeText(codeText);
-                          alert('جے ڈبلیو ٹی کوڈ کامیابی سے کاپی ہو گیا ہے!');
+                          navigator.clipboard.writeText(SAAS_AUTH_CODE);
+                          alert('آتھنٹیکیشن کوڈ کامیابی سے کاپی ہو گیا ہے!');
                         }}
                         className="bg-stone-200 hover:bg-stone-300 px-3 py-1 rounded font-bold cursor-pointer transition text-stone-700"
                       >
-                        کاپی کریں (Copy JWT Implementation)
+                        کاپی کریں (Copy Auth Middleware)
                       </button>
-                      <span className="font-bold font-mono text-stone-600">🔐 2. JWT Tenant Authentication (Express / Node.js)</span>
+                      <span className="font-bold font-mono text-stone-600">🔐 2. Tenant Auth & MongoDB Guard (Express / Node.js)</span>
                     </div>
                     <pre className="p-4 bg-stone-900 text-stone-200 text-[10px] overflow-x-auto text-left font-mono leading-relaxed max-h-72">
-{`// middleware/auth.ts - Multi-Tenant Authentication Guard
-import jwt from 'jsonwebtoken';
-
-export const generateToken = (payload: { userId: number; tenantId: string }) => {
-  return jwt.sign(payload, process.env.JWT_SECRET || 'Fozia@sif1234', { expiresIn: '30d' });
-};
-
-export const authenticateTenant = async (req: any, res: any, next: any) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'رسائی روک دی گئی! سیکیورٹی سیشن غائب ہے۔' });
-  }
-  const token = authHeader.split(' ')[1];
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'Fozia@sif1234') as { userId: number; tenantId: string };
-    req.user = decoded; // Mounts tenant ID dynamically
-    next();
-  } catch (error) {
-    return res.status(403).json({ error: 'غیر معتبر یا زائد المیعاد سیشن ٹوکن!' });
-  }
-};`}
+{SAAS_AUTH_CODE}
                     </pre>
                   </div>
 
@@ -1885,7 +1842,7 @@ export const authenticateTenant = async (req: any, res: any, next: any) => {
                       >
                         کاپی کریں (Copy Code Structure)
                       </button>
-                      <span className="font-bold font-mono text-stone-600">💻 3. Next.js + Node SaaS Native Directory Starters</span>
+                      <span className="font-bold font-mono text-stone-600">💻 3. Express + MongoDB Native Directory Structure</span>
                     </div>
                     <pre className="p-4 bg-stone-950 text-emerald-450 text-[10px] overflow-x-auto text-left font-mono leading-relaxed">
 {SAAS_STRUCTURE_CODE}

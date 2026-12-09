@@ -16,6 +16,8 @@ interface SaaSAdminPanelProps {
   setUsername: (name: string) => void;
   setCurrentTab: (tab: string) => void;
   onClose: () => void;
+  authToken?: string | null;
+  onAdminTokenUpdated?: (token: string, username: string) => void;
 }
 
 interface SaaSPlan {
@@ -97,9 +99,17 @@ export default function SaaSAdminPanel({
   setIsAuthenticated,
   setUsername,
   setCurrentTab,
-  onClose
+  onClose,
+  authToken,
+  onAdminTokenUpdated
 }: SaaSAdminPanelProps) {
-  const [activeTab, setActiveTab] = useState<'tenants' | 'payments' | 'plans' | 'provisioning' | 'schema'>('tenants');
+  const [activeTab, setActiveTab] = useState<'tenants' | 'payments' | 'plans' | 'provisioning' | 'schema' | 'security'>('tenants');
+  const [credCurrentSecret, setCredCurrentSecret] = useState('');
+  const [credNewUsername, setCredNewUsername] = useState('');
+  const [credNewPassword, setCredNewPassword] = useState('');
+  const [credNewMasterPin, setCredNewMasterPin] = useState('');
+  const [credStatusMsg, setCredStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isUpdatingCreds, setIsUpdatingCreds] = useState(false);
   
   // Custom states
   const [saasPayments, setSaasPayments] = useState<SaasPayment[]>(() => {
@@ -277,12 +287,12 @@ export default function SaaSAdminPanel({
       },
       {
         step: 2,
-        desc: `پروگرامنگ مینو کے تحت خودکار کلاؤڈ ڈیٹا بیس تخلیق: "CREATE DATABASE tenant_${slug.replace(/-/g, '_')}" کامیابی سے رن ہو گیا۔`,
+        desc: `پروگرامنگ مینو کے تحت خودکار MongoDB ٹیننٹ کلیکشن و اسٹیٹ ڈاکومنٹ تخلیق: "tenant_states / tenant_${slug.replace(/-/g, '_')}" کامیابی سے تیار ہو گیا۔`,
         delay: 1500
       },
       {
         step: 3,
-        desc: `سسٹم مائگریشن رن اور میزیں (Tables) کلوننگ کی گئی: تمام 24 معتبر کھاتہ جات میزیں (accounts, ledgers, entries) بنا دی گئیں۔`,
+        desc: `MongoDB انڈیکسز اور بنیادی دستاویزات (accounts, invoices, journals, settings) محفوظ طریقے سے ترتیب دی گئیں۔`,
         delay: 1200
       },
       {
@@ -584,6 +594,18 @@ export default function SaaSAdminPanel({
           >
             <Database className="w-4 h-4" />
             <span>ماسٹر فلیٹ اسکیما ایکسپلورر</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('security')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+              activeTab === 'security' 
+                ? 'bg-indigo-600 text-white shadow-md' 
+                : 'text-stone-600 hover:bg-stone-50'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>سیکیورٹی و پاس ورڈ (Credentials)</span>
           </button>
         </div>
 
@@ -975,7 +997,7 @@ export default function SaaSAdminPanel({
             </h3>
 
             <div className="bg-stone-900 p-4 rounded-lg text-white font-mono text-[11px] h-96 overflow-y-auto space-y-2 leading-relaxed" dir="ltr">
-              <p className="text-stone-400 font-bold">[SYSTEM STARTUP] Bootstrap initialized. Connecting connection router pooled databases (PostgreSQL/Local Engine)...</p>
+              <p className="text-stone-400 font-bold">[SYSTEM STARTUP] Bootstrap initialized. Connecting MongoDB connection pool (mandi_khata)...</p>
               {provisioningLogs.map(l => (
                 <div key={l.id} className="border-b border-stone-850 pb-2 flex flex-col md:flex-row justify-between text-left">
                   <span className="text-stone-400 flex-shrink-0 block md:inline">[{l.timestamp}]</span>
@@ -1019,81 +1041,77 @@ export default function SaaSAdminPanel({
 
                 <div className="space-y-3 font-mono text-[10.5px]">
                   
-                  {/* Table Companies */}
+                  {/* Collection app_tenants */}
                   <div className="bg-white p-3 rounded-lg border shadow-xs space-y-1">
-                    <span className="font-bold text-blue-900 block border-b pb-1">📊 Table 1: companies (اداریاتی کلینٹ لسٹ)</span>
-                    <p className="text-stone-450 text-[10px] py-1 font-sans">سسٹم آڈٹ اور مڈل ویئر لاگ ان انفارمیشن ہولڈرز</p>
+                    <span className="font-bold text-blue-900 block border-b pb-1">📊 Collection 1: app_tenants (اداریاتی کلینٹ لسٹ)</span>
+                    <p className="text-stone-450 text-[10px] py-1 font-sans">سسٹم آڈٹ اور ٹیننٹ لاگ ان انفارمیشن ہولڈرز</p>
                     <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-700">
-                      <span>id : UUID (Primary Key)</span>
-                      <span>slug : VARCHAR(255) (Unique)</span>
-                      <span>name : VARCHAR(255)</span>
-                      <span>db_name : VARCHAR(100) (tenant_*)</span>
+                      <span>_id : ObjectId</span>
+                      <span>companyId : String (Unique Index)</span>
+                      <span>companyName : String</span>
+                      <span>passwordHash : String (scrypt)</span>
                       <span>status : 'trial' | 'active' | 'expired'</span>
-                      <span>whatsapp_no : VARCHAR(50)</span>
+                      <span>ownerPhone : String</span>
                     </div>
                   </div>
 
-                  {/* Table Plans */}
+                  {/* Collection app_config */}
                   <div className="bg-white p-3 rounded-lg border shadow-xs space-y-1">
-                    <span className="font-bold text-blue-900 block border-b pb-1">📊 Table 2: plans (پیکجز و خصوصیات)</span>
+                    <span className="font-bold text-blue-900 block border-b pb-1">📊 Collection 2: app_config (سیکیورٹی و سسٹم ترتیبات)</span>
                     <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-700">
-                      <span>id : VARCHAR(50)</span>
-                      <span>name : VARCHAR(100)</span>
-                      <span>price : INT</span>
-                      <span>billing_cycle : 'monthly' | 'yearly'</span>
-                      <span>feature_json : TEXT / JSON</span>
-                      <span>limits_json : TEXT / JSON</span>
+                      <span>_id : ObjectId</span>
+                      <span>key : String (Unique Index)</span>
+                      <span>passcodeHash : String (scrypt)</span>
+                      <span>updatedAt : Date</span>
                     </div>
                   </div>
 
-                  {/* Table Payments */}
+                  {/* Collection tenant_states */}
                   <div className="bg-white p-3 rounded-lg border shadow-xs space-y-1">
-                    <span className="font-bold text-blue-900 block border-b pb-1">📊 Table 3: payments (ادائیگی واؤچرز ہولڈنگ)</span>
+                    <span className="font-bold text-blue-900 block border-b pb-1">📊 Collection 3: tenant_states (مرکزی ٹیننٹ اسنیپ شاٹ)</span>
                     <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-700">
-                      <span>id : UUID</span>
-                      <span>company_id : UUID (Foreign Key)</span>
-                      <span>method : VARCHAR(50)</span>
-                      <span>amount : INT</span>
-                      <span>status : 'pending_review' | 'confirmed'</span>
-                      <span>reference_no : VARCHAR(100)</span>
+                      <span>_id : ObjectId</span>
+                      <span>tenantKey : String (Unique Index)</span>
+                      <span>state : BSON Document</span>
+                      <span>updatedAt : Date</span>
                     </div>
                   </div>
 
                 </div>
               </div>
 
-              {/* Box 2: Tenant Isolated Schema Structure */}
+              {/* Box 2: Tenant Isolated Document Structure */}
               <div className="bg-stone-50 border-2 border-emerald-100 p-5 rounded-2xl space-y-3">
                 <h4 className="font-extrabold text-xs text-emerald-905 flex items-center gap-1 bg-emerald-50 px-2.5 py-1 rounded inline-block">
                   <FileCheck className="w-4 h-4 text-emerald-600" />
-                  <span>Tenant Isolated DB Schema Structure (ایک الگ ڈیٹا بیس کسٹمر وائز)</span>
+                  <span>Tenant Isolated MongoDB Document Structure (ہر کسٹمر کا الگ ریکارڈ)</span>
                 </h4>
                 <p className="text-xs text-stone-500 leading-relaxed font-sans">
-                  ہر کمپنی کا ڈیٹا الگ ہوتا ہے۔ یہ ڈیٹا بیس کسٹمرز، رسیدیں، انوائسز اور روزنامچہ کھاتہ جات کو محفوظ کرتا ہے۔
+                  ہر کمپنی کا ڈیٹا الگ tenantKey دستاویز میں محفوظ ہوتا ہے۔ یہ MongoDB کلیکشن کسٹمرز، رسیدیں، انوائسز اور روزنامچہ کھاتہ جات کو محفوظ کرتا ہے۔
                 </p>
 
                 <div className="space-y-3 font-mono text-[10.5px]">
 
-                  {/* Table Accounts */}
+                  {/* Nested Array accounts */}
                   <div className="bg-white p-3 rounded-lg border shadow-xs space-y-1">
-                    <span className="font-bold text-emerald-800 block border-b pb-1">📋 Table 1: accounts (کھاتہ جات لسٹ)</span>
+                    <span className="font-bold text-emerald-800 block border-b pb-1">📋 state.accounts (کھاتہ جات لسٹ)</span>
                     <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-700">
-                      <span>id : Account Number</span>
-                      <span>name : VARCHAR (Urdu Name)</span>
-                      <span>type : VARCHAR ('Asset' | 'Liability'...)</span>
-                      <span>openingBalance : INT</span>
+                      <span>id : String (Account No)</span>
+                      <span>name : String (Urdu Name)</span>
+                      <span>type : 'Asset' | 'Liability' | ...</span>
+                      <span>openingBalance : Number</span>
                     </div>
                   </div>
 
-                  {/* Table Invoices */}
+                  {/* Nested Array invoices */}
                   <div className="bg-white p-3 rounded-lg border shadow-xs space-y-1">
-                    <span className="font-bold text-emerald-800 block border-b pb-1">📋 Table 2: market_invoices (بل منڈی بلنگ)</span>
+                    <span className="font-bold text-emerald-800 block border-b pb-1">📋 state.invoices (بل منڈی بلنگ)</span>
                     <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-700">
-                      <span>id : Invoice ID</span>
-                      <span>date : DATE</span>
-                      <span>customerId : VARCHAR</span>
-                      <span>grossTotal : INT</span>
-                      <span>netTotal : INT</span>
+                      <span>id : String (Invoice ID)</span>
+                      <span>date : String (ISO Date)</span>
+                      <span>customerId : String</span>
+                      <span>grossTotal : Number</span>
+                      <span>netTotal : Number</span>
                     </div>
                   </div>
 
@@ -1101,10 +1119,10 @@ export default function SaaSAdminPanel({
                   <div className="bg-emerald-800 text-white p-3.5 rounded-lg shadow-sm space-y-2 font-sans text-xs">
                     <span className="font-bold block border-b pb-1 flex items-center gap-1">
                       <Code className="w-3.5 h-3.5" />
-                      <span>کیسے کنکشن راؤٹر کام کرتا ہے (JWT Router):</span>
+                      <span>کیسے MongoDB راؤٹر کام کرتا ہے (Bearer Auth Router):</span>
                     </span>
                     <p className="text-[10px] leading-relaxed opacity-95">
-                      راؤٹر مڈل ویئر لاگ ان ٹوکن (JWT Token) سے کمپنی کی بادل آئی ڈی (tenant_id) پڑھتا ہے اور بغیر یو آر ایل تبدیل کیے تمام ڈیٹا ٹرانسفر کو ان کے اپنے آئسولیٹڈ ریکارڈ میں ٹرانسفر کر دیتا ہے جو کہ مضبوط کلاؤڈ سیکیورٹی کا ضامن ہے۔
+                      راؤٹر مڈل ویئر تصدیق شدہ Bearer سیشن ٹوکن سے کمپنی کی ٹیننٹ آئی ڈی (tenantKey) پڑھتا ہے اور BSON سینیٹائزیشن کے ساتھ تمام ڈیٹا صرف متعلقہ کمپنی کے MongoDB دستاویز میں محفوظ کرتا ہے۔
                     </p>
                   </div>
 
@@ -1114,6 +1132,133 @@ export default function SaaSAdminPanel({
 
             </div>
 
+          </div>
+        )}
+
+        {/* Tab 6: Admin Username, Password & Master PIN Update */}
+        {activeTab === 'security' && (
+          <div className="bg-white rounded-xl border border-stone-200 shadow-sm p-6 max-w-xl mx-auto text-right space-y-5">
+            <div className="border-b pb-3">
+              <h3 className="text-sm font-black text-indigo-900 flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-indigo-600" />
+                <span>ایڈمن یوزرنیم، پاس ورڈ اور ماسٹر پن اپڈیٹ کریں</span>
+              </h3>
+              <p className="text-xs text-stone-500 mt-1">
+                یہاں سے آپ اپنا ایڈمن لاگ ان یوزرنیم، پاس ورڈ اور ماسٹر پن (Master PIN) تبدیل کر کے MongoDB میں محفوظ طریقے سے اپڈیٹ کر سکتے ہیں۔
+              </p>
+            </div>
+
+            {credStatusMsg && (
+              <div
+                className={`p-3 rounded-lg text-xs font-bold border ${
+                  credStatusMsg.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {credStatusMsg.text}
+              </div>
+            )}
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!authToken) {
+                  setCredStatusMsg({ type: 'error', text: 'سیشن ٹوکن موجود نہیں ہے۔ براہ کرم دوبارہ لاگ ان کریں۔' });
+                  return;
+                }
+                setIsUpdatingCreds(true);
+                setCredStatusMsg(null);
+                try {
+                  const res = await fetch('/api/auth/update-admin', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${authToken}`,
+                    },
+                    body: JSON.stringify({
+                      currentSecret: credCurrentSecret,
+                      newUsername: credNewUsername,
+                      newPassword: credNewPassword,
+                      newMasterPin: credNewMasterPin,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.ok) {
+                    setCredStatusMsg({ type: 'error', text: data.error || 'تبدیلی محفوظ نہیں ہو سکی۔' });
+                    return;
+                  }
+                  if (data.token && onAdminTokenUpdated) {
+                    onAdminTokenUpdated(data.token, data.username || 'Admin');
+                  }
+                  setCredCurrentSecret('');
+                  setCredNewPassword('');
+                  setCredNewMasterPin('');
+                  setCredStatusMsg({
+                    type: 'success',
+                    text: `کامیابی! ایڈمن یوزرنیم (${data.username || 'Admin'})، پاس ورڈ اور ماسٹر پن اپڈیٹ ہو گئے ہیں۔`,
+                  });
+                } catch {
+                  setCredStatusMsg({ type: 'error', text: 'سرور سے رابطہ ممکن نہیں ہو سکا۔' });
+                } finally {
+                  setIsUpdatingCreds(false);
+                }
+              }}
+              className="space-y-4 text-xs"
+            >
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">موجودہ پاس ورڈ یا ماسٹر پن * :</label>
+                <input
+                  type="password"
+                  value={credCurrentSecret}
+                  onChange={(e) => setCredCurrentSecret(e.target.value)}
+                  placeholder="تصدیق کیلئے موجودہ پاس ورڈ یا پن درج کریں"
+                  className="w-full p-2.5 border rounded-lg font-mono text-left"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">نیا ایڈمن یوزرنیم (اختیاری - ڈیفالٹ Admin):</label>
+                <input
+                  type="text"
+                  value={credNewUsername}
+                  onChange={(e) => setCredNewUsername(e.target.value)}
+                  placeholder="Admin"
+                  className="w-full p-2.5 border rounded-lg font-mono text-left"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">نیا ایڈمن پاس ورڈ (کم از کم 4 حروف، خالی چھوڑنے پر پرانا برقرار):</label>
+                <input
+                  type="password"
+                  value={credNewPassword}
+                  onChange={(e) => setCredNewPassword(e.target.value)}
+                  placeholder="نیا پاس ورڈ درج کریں"
+                  className="w-full p-2.5 border rounded-lg font-mono text-left"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">نیا ماسٹر پن کوڈ (Master PIN - کم از کم 4 حروف، خالی چھوڑنے پر پرانا برقرار):</label>
+                <input
+                  type="password"
+                  value={credNewMasterPin}
+                  onChange={(e) => setCredNewMasterPin(e.target.value)}
+                  placeholder="نیا ماسٹر پن درج کریں"
+                  className="w-full p-2.5 border rounded-lg font-mono text-left"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isUpdatingCreds}
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-lg cursor-pointer transition-all disabled:opacity-60"
+              >
+                {isUpdatingCreds ? 'اپڈیٹ ہو رہا ہے...' : 'نیا یوزرنیم، پاس ورڈ اور ماسٹر پن محفوظ کریں'}
+              </button>
+            </form>
           </div>
         )}
 
