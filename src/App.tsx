@@ -69,6 +69,7 @@ export default function App() {
     dbName: string;
     statusChecked: boolean;
     statusReachable: boolean;
+    cookieBlocked: boolean;
   }>({
     adminConfigured: true,
     envPasscodeConfigured: false,
@@ -77,6 +78,7 @@ export default function App() {
     dbName: 'mandi_khata',
     statusChecked: false,
     statusReachable: true,
+    cookieBlocked: false,
   });
   const [claimUsername, setClaimUsername] = useState('Admin');
   const [claimPasscode, setClaimPasscode] = useState('');
@@ -133,34 +135,51 @@ export default function App() {
     localStorage.setItem('mm_currentTenantId', currentTenantId);
   }, [currentTenantId]);
 
+  const fetchAuthStatusNow = React.useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/auth/status', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (res.url && res.url.includes('__cookie_check')) {
+        setAuthStatus((prev) => ({
+          ...prev,
+          statusChecked: true,
+          statusReachable: false,
+          cookieBlocked: true,
+        }));
+        return true;
+      }
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        setAuthStatus({
+          adminConfigured: Boolean(data.adminConfigured),
+          envPasscodeConfigured: Boolean(data.envPasscodeConfigured),
+          mongoConfigured: Boolean(data.mongoConfigured),
+          mongoConnected: Boolean(data.mongoConnected),
+          dbName: data.dbName || 'mandi_khata',
+          statusChecked: true,
+          statusReachable: true,
+          cookieBlocked: false,
+        });
+        return true;
+      }
+    } catch {
+      // Handled by caller
+    }
+    return false;
+  }, []);
+
   // Fetch backend MongoDB & auth bootstrap status on mount (with retry for server cold-start/restart)
   useEffect(() => {
     let cancelled = false;
     let timerId: number | undefined;
 
     const checkAuthStatus = async (attempt = 0) => {
-      try {
-        const res = await fetch('/api/auth/status', { cache: 'no-store' });
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          const data = await res.json();
-          if (cancelled) return;
-          setAuthStatus({
-            adminConfigured: Boolean(data.adminConfigured),
-            envPasscodeConfigured: Boolean(data.envPasscodeConfigured),
-            mongoConfigured: Boolean(data.mongoConfigured),
-            mongoConnected: Boolean(data.mongoConnected),
-            dbName: data.dbName || 'mandi_khata',
-            statusChecked: true,
-            statusReachable: true,
-          });
-          return;
-        }
-      } catch {
-        // Retry below
-      }
+      const resolved = await fetchAuthStatusNow();
+      if (cancelled || resolved) return;
 
-      if (cancelled) return;
       if (attempt < 4) {
         timerId = window.setTimeout(() => checkAuthStatus(attempt + 1), 1500);
       } else {
@@ -173,11 +192,18 @@ export default function App() {
     };
 
     checkAuthStatus(0);
+    const handleFocusOrOnline = () => {
+      fetchAuthStatusNow();
+    };
+    window.addEventListener('focus', handleFocusOrOnline);
+    window.addEventListener('online', handleFocusOrOnline);
     return () => {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
+      window.removeEventListener('focus', handleFocusOrOnline);
+      window.removeEventListener('online', handleFocusOrOnline);
     };
-  }, []);
+  }, [fetchAuthStatusNow]);
 
   // Keyboard shortcut (Shift + N) opens Admin verification modal rather than bypassing auth
   useEffect(() => {
@@ -1690,7 +1716,7 @@ export default function App() {
                         <span style={{ fontSize: '14px', lineHeight: '26px' }}>مجھے یاد رکھیں</span>
                       </label>
                       <span
-                        className={`font-mono text-[10px] ${
+                        className={`font-mono text-[10px] flex items-center gap-1.5 ${
                           !authStatus.statusChecked
                             ? 'text-stone-500'
                             : !authStatus.statusReachable
@@ -1700,15 +1726,39 @@ export default function App() {
                             : 'text-amber-700'
                         }`}
                       >
-                        {!authStatus.statusChecked
-                          ? 'Checking MongoDB...'
-                          : !authStatus.statusReachable
-                          ? 'Server API Offline'
-                          : authStatus.mongoConnected
-                          ? 'MongoDB Connected'
-                          : authStatus.mongoConfigured
-                          ? 'MongoDB Connection Error'
-                          : 'MongoDB Pending Config'}
+                        <span>
+                          {!authStatus.statusChecked
+                            ? 'Checking MongoDB...'
+                            : authStatus.cookieBlocked
+                            ? 'Cookies Blocked (Open in New Tab)'
+                            : !authStatus.statusReachable
+                            ? 'Server API Offline'
+                            : authStatus.mongoConnected
+                            ? 'MongoDB Connected'
+                            : authStatus.mongoConfigured
+                            ? 'MongoDB Connection Error'
+                            : 'MongoDB Pending Config'}
+                        </span>
+                        {authStatus.statusChecked && !authStatus.statusReachable && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAuthStatus((prev) => ({ ...prev, statusChecked: false }));
+                              fetchAuthStatusNow().then((ok) => {
+                                if (!ok) {
+                                  setAuthStatus((prev) => ({
+                                    ...prev,
+                                    statusChecked: true,
+                                    statusReachable: false,
+                                  }));
+                                }
+                              });
+                            }}
+                            className="underline text-blue-700 hover:text-blue-900 cursor-pointer"
+                          >
+                            Retry
+                          </button>
+                        )}
                       </span>
                     </div>
 
@@ -1750,6 +1800,8 @@ export default function App() {
                 Database Engine: MongoDB (
                 {!authStatus.statusChecked
                   ? 'Checking...'
+                  : authStatus.cookieBlocked
+                  ? 'Open preview in new tab (3rd-party cookies blocked)'
                   : !authStatus.statusReachable
                   ? 'API Unreachable'
                   : authStatus.mongoConnected

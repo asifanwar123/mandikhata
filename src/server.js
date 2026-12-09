@@ -258,6 +258,14 @@ async function startServer() {
 
   const PORT = Number(process.env.PORT) || 3000;
 
+  // Prevent CDN or browser caching of dynamic API auth/database endpoints
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    next();
+  });
+
   // Health & MongoDB connectivity check (never exposes MONGODB_URI)
   app.get('/api/health', async (_req, res) => {
     const mongo = await getMongoStatus();
@@ -700,6 +708,10 @@ async function startServer() {
     }
 
     return res.status(200).json({ ok: true, companyId: clean.companyId });
+  });
+
+  app.use('/api', (_req, res) => {
+    return res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (useViteDev) {
