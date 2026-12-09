@@ -491,6 +491,12 @@ export default function App() {
           headers: { Authorization: `Bearer ${authToken}` },
           cache: 'no-store',
         });
+        if (res.status === 401 && !cancelled) {
+          setAuthToken(null);
+          setIsAuthenticated(false);
+          setPinError('آپ کا سیشن ختم ہو گیا ہے۔ براہ کرم دوبارہ لاگ ان کریں۔');
+          return;
+        }
         if (!res.ok || cancelled) return;
         const data = await res.json();
         if (cancelled) return;
@@ -613,7 +619,15 @@ export default function App() {
             taxRate,
           },
         }),
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res.status === 401) {
+            setAuthToken(null);
+            setIsAuthenticated(false);
+            setPinError('آپ کا سیشن ختم ہو گیا ہے۔ براہ کرم دوبارہ لاگ ان کریں۔');
+          }
+        })
+        .catch(() => {});
     }, 500);
 
     return () => clearTimeout(timer);
@@ -1048,6 +1062,109 @@ export default function App() {
 
   // RENDER INTERMEDIATE LOCK SCREEN / SAAS REGISTRATION WORKFLOW
   if (!isAuthenticated) {
+    const masterPinModal = isPinPromptOpen ? (
+      <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex justify-center items-center p-4" dir="rtl">
+        <div className="bg-white rounded-2xl max-w-sm w-full overflow-hidden border-4 border-[#7BA100] shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+          <div className="bg-[#8DB600] text-white p-4 flex flex-col items-center gap-1.5 relative">
+            <Unlock className="w-12 h-12 text-white" />
+            <h4 className="text-base font-black tracking-tight mt-1 text-center font-sans">
+              سیکیورٹی تصدیق درکار ہے!
+            </h4>
+            <button
+              type="button"
+              onClick={() => {
+                setIsPinPromptOpen(false);
+                setMasterPinInput('');
+                setMasterPinError('');
+              }}
+              className="absolute top-4 right-4 text-white hover:text-stone-200 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="p-6 space-y-4">
+            <div className="text-xs text-stone-600 leading-relaxed font-sans text-center">
+              نیا منڈی ادارہ بنانے کیلئے تصدیقی ماسٹر پن کوڈ درج کریں۔ یہ کوڈ صرف مجاز منتظمین یا منڈی کھاتہ کے ری سیلرز کے پاس ہوتا ہے۔
+            </div>
+
+            {masterPinError && (
+              <div className="bg-rose-50 border border-rose-200 text-rose-800 p-2.5 rounded-xl text-[10.5px] leading-relaxed font-bold text-center">
+                {masterPinError}
+              </div>
+            )}
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setMasterPinError('');
+                try {
+                  const res = await fetch('/api/auth/verify-admin', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ passcode: masterPinInput }),
+                  });
+                  const data = await res.json();
+                  if (res.ok && data.ok) {
+                    if (data.token) {
+                      setAuthToken(data.token);
+                      setAuthRole('superadmin');
+                    }
+                    setIsPinPromptOpen(false);
+                    setIsNewRegistrationOpen(true);
+                    setMasterPinInput('');
+                    setMasterPinError('');
+                  } else {
+                    setMasterPinError(data.error || 'غلط ماسٹر پن کوڈ درج کیا گیا ہے!');
+                  }
+                } catch {
+                  setMasterPinError('سرور سے تصدیق ممکن نہیں ہو سکی۔');
+                }
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-bold text-stone-700 mb-1.5 text-right">ماسٹر چابی پن کوڈ (Master Pin) :</label>
+                <input
+                  type="password"
+                  placeholder="••••••••••••"
+                  value={masterPinInput}
+                  onChange={(e) => setMasterPinInput(e.target.value)}
+                  className="w-full p-2.5 border-2 border-stone-200 rounded-xl text-xs tracking-widest font-mono text-center outline-none focus:border-[#7BA100]"
+                  required
+                  autoFocus
+                />
+              </div>
+
+              <div className="flex gap-2 font-sans pt-1">
+                <button
+                  type="submit"
+                  className="flex-1 bg-red-700 hover:bg-red-800 text-white font-bold text-xs py-3 rounded-lg cursor-pointer flex items-center justify-center text-center shadow-md transition-all active:scale-[0.98] select-none"
+                >
+                  پن کوڈ کی تصدیق کریں
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPinPromptOpen(false);
+                    setMasterPinInput('');
+                    setMasterPinError('');
+                  }}
+                  className="flex-1 bg-stone-200 hover:bg-stone-300 text-stone-950 font-bold text-xs py-3 rounded-lg border border-stone-400 cursor-pointer flex items-center justify-center text-center shadow-md transition-all active:scale-[0.98] select-none"
+                >
+                  منسوخ کریں
+                </button>
+              </div>
+            </form>
+
+            <div className="pt-3 border-t text-center text-[10px] text-stone-400">
+              رابطہ برائے رجسٹریشن پن کوڈ: <strong>03008885072</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
     // 1. Success Ticket Overlay after Registration
     if (newRegSuccessDetails) {
       return (
@@ -1169,7 +1286,8 @@ export default function App() {
           return;
         }
         if (!authToken || authRole !== 'superadmin') {
-          alert('ماسٹر پن تصدیقی سیشن ختم ہو گیا ہے۔ براہ کرم دوبارہ پن کوڈ درج کریں۔');
+          setMasterPinError('ماسٹر پن تصدیقی سیشن ختم ہو گیا ہے۔ براہ کرم دوبارہ پن کوڈ درج کریں۔');
+          setIsPinPromptOpen(true);
           return;
         }
 
@@ -1208,7 +1326,17 @@ export default function App() {
             },
             body: JSON.stringify(newCompany),
           });
-          const data = await res.json();
+          const contentType = res.headers.get('content-type') || '';
+          const data = contentType.includes('application/json')
+            ? await res.json()
+            : { error: 'Server returned an unexpected response.' };
+
+          if (res.status === 401) {
+            setMasterPinError('سیشن ختم ہو گیا ہے۔ براہ کرم ماسٹر پن کوڈ دوبارہ درج کر کے سبمٹ کریں۔');
+            setIsPinPromptOpen(true);
+            return;
+          }
+
           if (!res.ok || !data.ok) {
             alert(data?.error || 'MongoDB ڈیٹا بیس میں اکاؤنٹ محفوظ نہیں ہو سکا۔');
             return;
@@ -1592,6 +1720,7 @@ export default function App() {
               </div>
             </form>
           </div>
+          {masterPinModal}
         </div>
       );
     }
@@ -1862,106 +1991,7 @@ export default function App() {
         </div>
 
         {/* 4. MASTER PIN SUB-PROMPT MODAL POPUP */}
-        {isPinPromptOpen && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex justify-center items-center p-4" dir="rtl">
-            <div className="bg-white rounded-2xl max-w-sm w-full overflow-hidden border-4 border-[#7BA100] shadow-2xl animate-in fade-in zoom-in-95 duration-200">
-              <div className="bg-[#8DB600] text-white p-4 flex flex-col items-center gap-1.5 relative">
-                <Unlock className="w-12 h-12 text-white" />
-                <h4 className="text-base font-black tracking-tight mt-1 text-center font-sans">
-                  سیکیورٹی تصدیق درکار ہے!
-                </h4>
-                <button 
-                  onClick={() => {
-                    setIsPinPromptOpen(false);
-                    setMasterPinInput('');
-                    setMasterPinError('');
-                  }}
-                  className="absolute top-4 right-4 text-white hover:text-stone-200 cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="p-6 space-y-4">
-                <div className="text-xs text-stone-600 leading-relaxed font-sans text-center">
-                  نیا منڈی ادارہ بنانے کیلئے تصدیقی ماسٹر پن کوڈ درج کریں۔ یہ کوڈ صرف مجاز منتظمین یا منڈی کھاتہ کے ری سیلرز کے پاس ہوتا ہے۔
-                </div>
-
-                {masterPinError && (
-                  <div className="bg-rose-50 border border-rose-200 text-rose-800 p-2.5 rounded-xl text-[10.5px] leading-relaxed font-bold text-center">
-                    {masterPinError}
-                  </div>
-                )}
-
-                <form 
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    setMasterPinError('');
-                    try {
-                      const res = await fetch('/api/auth/verify-admin', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ passcode: masterPinInput }),
-                      });
-                      const data = await res.json();
-                      if (res.ok && data.ok) {
-                        if (data.token) {
-                          setAuthToken(data.token);
-                          setAuthRole('superadmin');
-                        }
-                        setIsPinPromptOpen(false);
-                        setIsNewRegistrationOpen(true);
-                        setMasterPinInput('');
-                        setMasterPinError('');
-                      } else {
-                        setMasterPinError(data.error || 'غلط ماسٹر پن کوڈ درج کیا گیا ہے!');
-                      }
-                    } catch {
-                      setMasterPinError('سرور سے تصدیق ممکن نہیں ہو سکی۔');
-                    }
-                  }}
-                  className="space-y-4"
-                >
-                  <div>
-                    <label className="block text-xs font-bold text-stone-700 mb-1.5 text-right">ماسٹر چابی پن کوڈ (Master Pin) :</label>
-                    <input
-                      type="password"
-                      placeholder="••••••••••••"
-                      value={masterPinInput}
-                      onChange={(e) => setMasterPinInput(e.target.value)}
-                      className="w-full p-2.5 border-2 border-stone-200 rounded-xl text-xs tracking-widest font-mono text-center outline-none focus:border-[#7BA100]"
-                      required
-                    />
-                  </div>
-
-                  <div className="flex gap-2 font-sans pt-1">
-                    <button
-                      type="submit"
-                      className="flex-1 bg-red-700 hover:bg-red-800 text-white font-bold text-xs py-3 rounded-lg cursor-pointer flex items-center justify-center text-center shadow-md transition-all active:scale-[0.98] select-none"
-                    >
-                      پن کوڈ کی تصدیق کریں
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsPinPromptOpen(false);
-                        setMasterPinInput('');
-                        setMasterPinError('');
-                      }}
-                      className="flex-1 bg-stone-200 hover:bg-stone-300 text-stone-950 font-bold text-xs py-3 rounded-lg border border-stone-400 cursor-pointer flex items-center justify-center text-center shadow-md transition-all active:scale-[0.98] select-none"
-                    >
-                      منسوخ کریں
-                    </button>
-                  </div>
-                </form>
-
-                <div className="pt-3 border-t text-center text-[10px] text-stone-400">
-                  رابطہ برائے رجسٹریشن پن کوڈ: <strong>03008885072</strong>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        {masterPinModal}
 
         {/* 1. SECURE ADMIN PIN AUTHENTICATION MODAL */}
         {isAdminAuthModalOpen && (

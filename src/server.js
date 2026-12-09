@@ -19,9 +19,67 @@ const rootDir = path.resolve(__dirname, '..');
 const distPath = path.join(rootDir, 'dist');
 const indexHtmlPath = path.join(distPath, 'index.html');
 
-const SESSION_SECRET =
-  (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) ||
-  crypto.randomBytes(32).toString('hex');
+let cachedDbSessionSecret = null;
+let ephemeralSessionSecret = null;
+let sessionSecretPromise = null;
+
+async function getSessionSecret() {
+  const envSecret = process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim();
+  if (envSecret) {
+    return envSecret;
+  }
+  if (cachedDbSessionSecret) {
+    return cachedDbSessionSecret;
+  }
+  if (sessionSecretPromise) {
+    return sessionSecretPromise;
+  }
+
+  sessionSecretPromise = (async () => {
+    try {
+      const db = await getMongoDb();
+      if (db) {
+        const col = db.collection('app_config');
+        const existing = await col.findOne({ key: 'session_secret' });
+        if (existing && typeof existing.secret === 'string' && existing.secret.length >= 32) {
+          cachedDbSessionSecret = existing.secret;
+          return cachedDbSessionSecret;
+        }
+        const generated = crypto.randomBytes(32).toString('hex');
+        try {
+          await col.insertOne({
+            key: 'session_secret',
+            secret: generated,
+            createdAt: new Date(),
+          });
+          cachedDbSessionSecret = generated;
+          return cachedDbSessionSecret;
+        } catch (err) {
+          if (err && typeof err === 'object' && 'code' in err && err.code === 11000) {
+            const raced = await col.findOne({ key: 'session_secret' });
+            if (raced && typeof raced.secret === 'string' && raced.secret.length >= 32) {
+              cachedDbSessionSecret = raced.secret;
+              return cachedDbSessionSecret;
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load/persist session secret:', err);
+    }
+
+    if (!ephemeralSessionSecret) {
+      ephemeralSessionSecret = crypto.randomBytes(32).toString('hex');
+    }
+    return ephemeralSessionSecret;
+  })();
+
+  try {
+    return await sessionSecretPromise;
+  } finally {
+    sessionSecretPromise = null;
+  }
+}
 
 let claimedAdminCredential = null;
 
@@ -50,23 +108,25 @@ function verifyPlainTimingSafe(input, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function signSessionToken(payload) {
+async function signSessionToken(payload) {
+  const secret = await getSessionSecret();
   const fullPayload = {
     ...payload,
     exp: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 days
   };
   const data = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
   return `${data}.${sig}`;
 }
 
-function verifySessionToken(token) {
+async function verifySessionToken(token) {
   if (typeof token !== 'string' || !token.includes('.')) {
     return null;
   }
   const [data, sig] = token.split('.');
   if (!data || !sig) return null;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+  const secret = await getSessionSecret();
+  const expectedSig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
   const sigBuf = Buffer.from(sig);
   const expectedBuf = Buffer.from(expectedSig);
   if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
@@ -188,18 +248,23 @@ async function verifyMasterPin(pin, existingCfg = null) {
 }
 
 /** @param {any} req @param {any} res @param {any} next */
-function requireAuth(req, res, next) {
-  const authHeader = req.headers.authorization;
-  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Authentication required' });
+async function requireAuth(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    const token = authHeader.slice(7).trim();
+    const decoded = await verifySessionToken(token);
+    if (!decoded) {
+      return res.status(401).json({ error: 'Invalid or expired session token' });
+    }
+    req.auth = decoded;
+    return next();
+  } catch (err) {
+    console.error('Auth verification error:', err);
+    return res.status(500).json({ error: 'Session verification failed' });
   }
-  const token = authHeader.slice(7).trim();
-  const decoded = verifySessionToken(token);
-  if (!decoded) {
-    return res.status(401).json({ error: 'Invalid or expired session token' });
-  }
-  req.auth = decoded;
-  return next();
 }
 
 const TENANT_KEY_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -238,9 +303,11 @@ async function ensureFrontendBuild() {
 
 async function startServer() {
   if (isMongoConfigured()) {
-    connectMongoDB().catch((err) => {
-      console.error('Initial MongoDB connection attempt failed:', err);
-    });
+    connectMongoDB()
+      .then(() => getSessionSecret())
+      .catch((err) => {
+        console.error('Initial MongoDB connection attempt failed:', err);
+      });
   }
 
   const useViteDev = process.env.USE_VITE_DEV === 'true';
@@ -339,7 +406,7 @@ async function startServer() {
       passwordHash,
       masterPinHash,
     };
-    const token = signSessionToken({ role: 'superadmin', tenantId: '', username: cleanUsername });
+    const token = await signSessionToken({ role: 'superadmin', tenantId: '', username: cleanUsername });
     return res.status(200).json({
       ok: true,
       token,
@@ -428,7 +495,7 @@ async function startServer() {
       masterPinHash: updatedMasterPinHash,
     };
 
-    const token = signSessionToken({ role: 'superadmin', tenantId: '', username: updatedUsername });
+    const token = await signSessionToken({ role: 'superadmin', tenantId: '', username: updatedUsername });
     return res.status(200).json({
       ok: true,
       token,
@@ -461,7 +528,7 @@ async function startServer() {
       if (!valid) {
         return res.status(401).json({ error: 'Invalid admin credentials.' });
       }
-      const token = signSessionToken({
+      const token = await signSessionToken({
         role: 'superadmin',
         tenantId: '',
         username: adminCfg.username,
@@ -494,7 +561,7 @@ async function startServer() {
     }
 
     const { passwordHash: _ignoredHash, _id: _ignoredId, ...safeTenant } = tenantDoc;
-    const token = signSessionToken({
+    const token = await signSessionToken({
       role: 'tenant',
       tenantId: String(tenantDoc.companyId),
       username: String(tenantDoc.username),
@@ -530,7 +597,7 @@ async function startServer() {
       return res.status(401).json({ error: 'Invalid Master PIN.' });
     }
 
-    const token = signSessionToken({ role: 'superadmin', tenantId: '', username: cfg.username });
+    const token = await signSessionToken({ role: 'superadmin', tenantId: '', username: cfg.username });
     return res.status(200).json({ ok: true, token });
   });
 
@@ -644,192 +711,216 @@ const CLEAN_SYSTEM_ACCOUNTS = [
 
   // Sync / save registered SaaS tenants in MongoDB (superadmin only)
   app.put('/api/db/tenants', requireAuth, async (req, res) => {
-    if (req.auth?.role !== 'superadmin') {
-      return res.status(403).json({ error: 'Superadmin access required.' });
-    }
-    const { tenants } = req.body || {};
-    if (!Array.isArray(tenants)) {
-      return res.status(400).json({ error: 'tenants must be an array.' });
-    }
-
-    const db = await getMongoDb();
-    if (!db) {
-      return res.status(503).json({ error: 'MongoDB is not connected.' });
-    }
-
-    const col = db.collection('app_tenants');
-    const existingDocs = await col.find({}).toArray();
-    const existingHashMap = new Map(
-      existingDocs.map((d) => [String(d.companyId), d.passwordHash])
-    );
-
-    const sanitizedIds = [];
-    for (const raw of tenants) {
-      if (!raw || typeof raw !== 'object' || typeof raw.companyId !== 'string') continue;
-      const clean = sanitizeForMongo(raw);
-      const companyId = String(clean.companyId).trim();
-      if (!companyId) continue;
-
-      sanitizedIds.push(companyId);
-
-      let passwordHash = existingHashMap.get(companyId) || null;
-      if (typeof clean.passwordConfirm === 'string' && clean.passwordConfirm.trim().length > 0 && clean.passwordConfirm !== '••••••••') {
-        passwordHash = hashSecret(clean.passwordConfirm.trim());
+    try {
+      if (req.auth?.role !== 'superadmin') {
+        return res.status(403).json({ error: 'Superadmin access required.' });
       }
-      delete clean.passwordConfirm;
-      delete clean.passwordHash;
+      const { tenants } = req.body || {};
+      if (!Array.isArray(tenants)) {
+        return res.status(400).json({ error: 'tenants must be an array.' });
+      }
 
-      await col.updateOne(
-        { companyId },
-        {
-          $set: {
-            ...clean,
-            companyId,
-            usernameLower: typeof clean.username === 'string' ? clean.username.trim().toLowerCase() : '',
-            ...(passwordHash ? { passwordHash } : {}),
-            updatedAt: new Date(),
-          },
-        },
-        { upsert: true }
+      const db = await getMongoDb();
+      if (!db) {
+        return res.status(503).json({ error: 'MongoDB is not connected.' });
+      }
+
+      const col = db.collection('app_tenants');
+      const existingDocs = await col.find({}).toArray();
+      const existingHashMap = new Map(
+        existingDocs.map((d) => [String(d.companyId), d.passwordHash])
       );
-    }
 
-    if (sanitizedIds.length > 0) {
-      await col.deleteMany({ companyId: { $nin: sanitizedIds } });
-    } else {
-      await col.deleteMany({});
-    }
+      const sanitizedIds = [];
+      for (const raw of tenants) {
+        if (!raw || typeof raw !== 'object' || typeof raw.companyId !== 'string') continue;
+        const clean = sanitizeForMongo(raw);
+        const companyId = String(clean.companyId).trim();
+        if (!companyId) continue;
 
-    return res.status(200).json({ ok: true, count: sanitizedIds.length });
+        sanitizedIds.push(companyId);
+
+        let passwordHash = existingHashMap.get(companyId) || null;
+        if (typeof clean.passwordConfirm === 'string' && clean.passwordConfirm.trim().length > 0 && clean.passwordConfirm !== '••••••••') {
+          passwordHash = hashSecret(clean.passwordConfirm.trim());
+        }
+        delete clean._id;
+        delete clean.passwordConfirm;
+        delete clean.passwordHash;
+        delete clean.updatedAt;
+
+        await col.updateOne(
+          { companyId },
+          {
+            $set: {
+              ...clean,
+              companyId,
+              usernameLower: typeof clean.username === 'string' ? clean.username.trim().toLowerCase() : '',
+              ...(passwordHash ? { passwordHash } : {}),
+              updatedAt: new Date(),
+            },
+          },
+          { upsert: true }
+        );
+      }
+
+      if (sanitizedIds.length > 0) {
+        await col.deleteMany({ companyId: { $nin: sanitizedIds } });
+      } else {
+        await col.deleteMany({});
+      }
+
+      return res.status(200).json({ ok: true, count: sanitizedIds.length });
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err && err.code === 11000) {
+        return res.status(409).json({ error: 'Duplicate username or company detected.' });
+      }
+      console.error('PUT /api/db/tenants error:', err);
+      return res.status(500).json({ error: 'Failed to save tenants in MongoDB.' });
+    }
   });
 
   // Register a single tenant with hashed password in MongoDB + isolated empty tenant_states document
   app.post('/api/db/tenants/register', requireAuth, async (req, res) => {
-    if (req.auth?.role !== 'superadmin') {
-      return res.status(403).json({ error: 'Superadmin access required.' });
-    }
-    const raw = req.body;
-    if (!raw || typeof raw !== 'object' || typeof raw.companyId !== 'string' || typeof raw.username !== 'string') {
-      return res.status(400).json({ error: 'Invalid tenant payload.' });
-    }
-
-    const clean = sanitizeForMongo(raw);
-    const companyId = String(clean.companyId).trim();
-    const cleanUsername = String(clean.username).trim();
-    const usernameLower = cleanUsername.toLowerCase();
-
-    if (!TENANT_KEY_REGEX.test(companyId)) {
-      return res.status(400).json({ error: 'Invalid companyId format.' });
-    }
-    if (cleanUsername.length < 2 || cleanUsername.length > 64) {
-      return res.status(400).json({ error: 'Username must be between 2 and 64 characters.' });
-    }
-
-    const adminCfg = await getAdminConfig();
-    if (isAdminUsernameMatch(cleanUsername, adminCfg)) {
-      return res.status(409).json({ error: 'This username is reserved for Admin. Choose a different username.' });
-    }
-
-    const plainPassword = typeof clean.passwordConfirm === 'string' ? clean.passwordConfirm.trim() : '';
-    if (plainPassword.length < 4 || plainPassword.length > 128) {
-      return res.status(400).json({ error: 'Tenant password must be between 4 and 128 characters.' });
-    }
-
-    const db = await getMongoDb();
-    if (!db) {
-      return res.status(503).json({ error: 'MongoDB is not connected. Cannot save new user.' });
-    }
-
-    const existingUser = await db.collection('app_tenants').findOne({
-      usernameLower,
-      companyId: { $ne: companyId },
-    });
-    if (existingUser) {
-      return res.status(409).json({ error: 'Username already exists. Choose a different username.' });
-    }
-
-    const passwordHash = hashSecret(plainPassword);
-    delete clean.passwordConfirm;
-    delete clean.passwordHash;
-
-    const now = new Date();
     try {
-      await db.collection('app_tenants').updateOne(
-        { companyId },
-        {
-          $set: {
-            ...clean,
-            companyId,
-            username: cleanUsername,
-            usernameLower,
-            passwordHash,
-            updatedAt: now,
+      if (req.auth?.role !== 'superadmin') {
+        return res.status(403).json({ error: 'Superadmin access required.' });
+      }
+      const raw = req.body;
+      if (!raw || typeof raw !== 'object' || typeof raw.companyId !== 'string' || typeof raw.username !== 'string') {
+        return res.status(400).json({ error: 'Invalid tenant payload.' });
+      }
+
+      const clean = sanitizeForMongo(raw);
+      const companyId = String(clean.companyId).trim();
+      const cleanUsername = String(clean.username).trim();
+      const usernameLower = cleanUsername.toLowerCase();
+
+      if (!TENANT_KEY_REGEX.test(companyId)) {
+        return res.status(400).json({ error: 'Invalid companyId format.' });
+      }
+      if (cleanUsername.length < 2 || cleanUsername.length > 64) {
+        return res.status(400).json({ error: 'Username must be between 2 and 64 characters.' });
+      }
+
+      const adminCfg = await getAdminConfig();
+      if (isAdminUsernameMatch(cleanUsername, adminCfg)) {
+        return res.status(409).json({ error: 'This username is reserved for Admin. Choose a different username.' });
+      }
+
+      const plainPassword = typeof clean.passwordConfirm === 'string' ? clean.passwordConfirm.trim() : '';
+      if (plainPassword.length < 4 || plainPassword.length > 128) {
+        return res.status(400).json({ error: 'Tenant password must be between 4 and 128 characters.' });
+      }
+
+      const db = await getMongoDb();
+      if (!db) {
+        return res.status(503).json({ error: 'MongoDB is not connected. Cannot save new user.' });
+      }
+
+      const existingUser = await db.collection('app_tenants').findOne({
+        usernameLower,
+        companyId: { $ne: companyId },
+      });
+      if (existingUser) {
+        return res.status(409).json({ error: 'Username already exists. Choose a different username.' });
+      }
+
+      const now = new Date();
+      const createdAt =
+        typeof clean.createdAt === 'string' && clean.createdAt.trim()
+          ? clean.createdAt.trim()
+          : now.toISOString().split('T')[0];
+
+      const passwordHash = hashSecret(plainPassword);
+      delete clean._id;
+      delete clean.createdAt;
+      delete clean.updatedAt;
+      delete clean.passwordConfirm;
+      delete clean.passwordHash;
+
+      try {
+        await db.collection('app_tenants').updateOne(
+          { companyId },
+          {
+            $set: {
+              ...clean,
+              companyId,
+              username: cleanUsername,
+              usernameLower,
+              passwordHash,
+              updatedAt: now,
+            },
+            $setOnInsert: {
+              createdAt,
+            },
           },
+          { upsert: true }
+        );
+      } catch (err) {
+        if (err && typeof err === 'object' && 'code' in err && err.code === 11000) {
+          return res.status(409).json({ error: 'Username or company already exists.' });
+        }
+        throw err;
+      }
+
+      // Create isolated empty state document for this tenant if it does not exist yet
+      const tenantKey = `tenant_${companyId}`;
+      const addressDisplay = [clean.address, clean.city].filter(Boolean).join('، ');
+      await db.collection('tenant_states').updateOne(
+        { tenantKey },
+        {
           $setOnInsert: {
-            createdAt: clean.createdAt || now.toISOString().split('T')[0],
+            tenantKey,
+            accounts: CLEAN_SYSTEM_ACCOUNTS,
+            invoices: [],
+            purchases: [],
+            receipts: [],
+            payments: [],
+            expenses: [],
+            journals: [],
+            reminders: [],
+            settings: {
+              companyName: clean.companyName || cleanUsername,
+              companyAddress: addressDisplay,
+              companyPhone: clean.ownerPhone || '',
+              companyKhataYear: '2026-2027',
+              appLanguage: clean.preferredLanguage || 'Urdu',
+              appTheme: 'Default',
+              showCurrencySign: true,
+              currencySymbol: clean.preferredCurrency === 'USD' ? 'US $' : 'Rs',
+              taxRate: 2,
+            },
+            updatedAt: now,
           },
         },
         { upsert: true }
       );
+
+      const safeTenant = {
+        ...clean,
+        companyId,
+        createdAt,
+        username: cleanUsername,
+        usernameLower,
+        passwordConfirm: '••••••••',
+      };
+      const tenantToken = await signSessionToken({
+        role: 'tenant',
+        tenantId: companyId,
+        username: cleanUsername,
+      });
+
+      return res.status(200).json({
+        ok: true,
+        companyId,
+        tenantToken,
+        tenant: safeTenant,
+      });
     } catch (err) {
-      if (err && typeof err === 'object' && 'code' in err && err.code === 11000) {
-        return res.status(409).json({ error: 'Username or company already exists.' });
-      }
-      throw err;
+      console.error('POST /api/db/tenants/register error:', err);
+      return res.status(500).json({ error: 'Failed to register tenant in MongoDB.' });
     }
-
-    // Create isolated empty state document for this tenant if it does not exist yet
-    const tenantKey = `tenant_${companyId}`;
-    const addressDisplay = [clean.address, clean.city].filter(Boolean).join('، ');
-    await db.collection('tenant_states').updateOne(
-      { tenantKey },
-      {
-        $setOnInsert: {
-          tenantKey,
-          accounts: CLEAN_SYSTEM_ACCOUNTS,
-          invoices: [],
-          purchases: [],
-          receipts: [],
-          payments: [],
-          expenses: [],
-          journals: [],
-          reminders: [],
-          settings: {
-            companyName: clean.companyName || cleanUsername,
-            companyAddress: addressDisplay,
-            companyPhone: clean.ownerPhone || '',
-            companyKhataYear: '2026-2027',
-            appLanguage: clean.preferredLanguage || 'Urdu',
-            appTheme: 'Default',
-            showCurrencySign: true,
-            currencySymbol: clean.preferredCurrency === 'USD' ? 'US $' : 'Rs',
-            taxRate: 2,
-          },
-          updatedAt: now,
-        },
-      },
-      { upsert: true }
-    );
-
-    const safeTenant = {
-      ...clean,
-      companyId,
-      username: cleanUsername,
-      usernameLower,
-      passwordConfirm: '••••••••',
-    };
-    const tenantToken = signSessionToken({
-      role: 'tenant',
-      tenantId: companyId,
-      username: cleanUsername,
-    });
-
-    return res.status(200).json({
-      ok: true,
-      companyId,
-      tenantToken,
-      tenant: safeTenant,
-    });
   });
 
   app.use('/api', (_req, res) => {

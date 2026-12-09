@@ -147,20 +147,27 @@ export default function SaaSAdminPanel({
 
   const [activePlanSelection, setActivePlanSelection] = useState<SaaSPlan | null>(null);
 
-  // States for new tenant orchestrator simulation
+  // States for MongoDB tenant provisioning orchestrator
   const [orchestratorProgress, setOrchestratorProgress] = useState<{
     isOpen: boolean;
     companyName: string;
     step: number;
     logs: string[];
     complete: boolean;
+    needsReauth: boolean;
+    pendingForm: any | null;
   }>({
     isOpen: false,
     companyName: '',
     step: 0,
     logs: [],
-    complete: false
+    complete: false,
+    needsReauth: false,
+    pendingForm: null,
   });
+  const [reauthPinInput, setReauthPinInput] = useState('');
+  const [reauthError, setReauthError] = useState('');
+  const [isReauthing, setIsReauthing] = useState(false);
 
   useEffect(() => {
     localStorage.setItem('saas_payments', JSON.stringify(saasPayments));
@@ -239,7 +246,7 @@ export default function SaaSAdminPanel({
   };
 
   // Real MongoDB tenant provisioning pipeline
-  const runOnboardingOrchestrator = async (form: any) => {
+  const runOnboardingOrchestrator = async (form: any, overrideToken?: string): Promise<boolean> => {
     const slug = form.companyName.toLowerCase().trim()
       .replace(/[\s\W_]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'tenant';
@@ -249,8 +256,11 @@ export default function SaaSAdminPanel({
       companyName: form.companyName,
       step: 1,
       logs: [`[PROVISIONING START] Registering "${form.companyName}" in MongoDB...`],
-      complete: false
+      complete: false,
+      needsReauth: false,
+      pendingForm: form,
     });
+    setReauthError('');
 
     const generatedId = `COMP-${Date.now()}`;
     const generatedLicense = `MK-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -279,9 +289,17 @@ export default function SaaSAdminPanel({
       preferredCurrency: 'PKR',
     };
 
+    const activeToken = overrideToken || authToken;
+
     try {
-      if (!authToken) {
-        throw new Error('ایڈمن سیشن ٹوکن موجود نہیں ہے۔ براہ کرم دوبارہ پن تصدیق کریں۔');
+      if (!activeToken) {
+        setOrchestratorProgress(prev => ({
+          ...prev,
+          logs: [...prev.logs, `⚠️ [سیشن ختم]: ایڈمن سیشن ٹوکن موجود نہیں ہے۔ نیچے ماسٹر پن دوبارہ درج کر کے محفوظ کریں۔`],
+          complete: true,
+          needsReauth: true,
+        }));
+        return false;
       }
 
       setOrchestratorProgress(prev => ({
@@ -294,11 +312,24 @@ export default function SaaSAdminPanel({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
+          Authorization: `Bearer ${activeToken}`,
         },
         body: JSON.stringify(newCompanyObj),
       });
-      const data = await res.json();
+
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json') ? await res.json() : { error: 'Server returned an unexpected response.' };
+
+      if (res.status === 401) {
+        setOrchestratorProgress(prev => ({
+          ...prev,
+          logs: [...prev.logs, `⚠️ [سیشن ختم / سرور ری اسٹارٹ]: براہ کرم نیچے ماسٹر پن کوڈ دوبارہ درج کر کے تصدیق کریں اور محفوظ کریں۔`],
+          complete: true,
+          needsReauth: true,
+        }));
+        return false;
+      }
+
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'MongoDB میں صارف محفوظ نہیں ہو سکا۔');
       }
@@ -315,6 +346,8 @@ export default function SaaSAdminPanel({
           `🎉 [کامیابی]: نیا صارف اب اپنے یوزرنیم (${newCompanyObj.username}) اور پاس ورڈ سے لاگ ان کر سکتا ہے!`
         ],
         complete: true,
+        needsReauth: false,
+        pendingForm: null,
       }));
 
       setTenants(prev => [...prev, savedTenant]);
@@ -337,6 +370,7 @@ export default function SaaSAdminPanel({
         ...prev,
         logs: [...prev.logs, `❌ [خرابی]: ${msg}`],
         complete: true,
+        needsReauth: false,
       }));
       alert(`یوزر محفوظ نہیں ہو سکا: ${msg}`);
       return false;
@@ -1252,12 +1286,86 @@ export default function SaaSAdminPanel({
                 ))}
               </div>
 
+              {orchestratorProgress.needsReauth && orchestratorProgress.pendingForm && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!reauthPinInput.trim()) return;
+                    setIsReauthing(true);
+                    setReauthError('');
+                    try {
+                      const res = await fetch('/api/auth/verify-admin', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ passcode: reauthPinInput }),
+                      });
+                      const data = await res.json();
+                      if (!res.ok || !data.ok || !data.token) {
+                        setReauthError(data.error || 'ماسٹر پن غلط ہے۔');
+                        return;
+                      }
+                      if (onAdminTokenUpdated) {
+                        onAdminTokenUpdated(data.token, 'Admin');
+                      }
+                      const formToRetry = orchestratorProgress.pendingForm;
+                      setReauthPinInput('');
+                      const ok = await runOnboardingOrchestrator(formToRetry, data.token);
+                      if (ok) {
+                        setNewFormState({
+                          companyName: '',
+                          businessType: 'Sabzi Mandi Commission Agent',
+                          address: '',
+                          city: '',
+                          ownerName: '',
+                          ownerPhone: '',
+                          emailAddress: '',
+                          username: '',
+                          passwordConfirm: '',
+                          plan: 'Basic',
+                          status: 'trial',
+                        });
+                      }
+                    } catch {
+                      setReauthError('سرور سے رابطہ ممکن نہیں ہو سکا۔');
+                    } finally {
+                      setIsReauthing(false);
+                    }
+                  }}
+                  className="bg-amber-50 border border-amber-300 rounded-xl p-3 space-y-2.5 text-xs"
+                >
+                  <p className="font-bold text-amber-900">
+                    سیشن کی دوبارہ تصدیق کیلئے اپنا ماسٹر پن کوڈ درج کریں:
+                  </p>
+                  {reauthError && (
+                    <p className="text-rose-700 font-bold">{reauthError}</p>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={reauthPinInput}
+                      onChange={(e) => setReauthPinInput(e.target.value)}
+                      placeholder="Master PIN درج کریں"
+                      className="flex-1 p-2 border border-amber-300 rounded-lg font-mono text-center bg-white outline-none"
+                      required
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      disabled={isReauthing}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 rounded-lg cursor-pointer disabled:opacity-60"
+                    >
+                      {isReauthing ? 'تصدیق...' : 'تصدیق و محفوظ کریں'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
               {orchestratorProgress.complete ? (
                 <button
                   onClick={() => {
-                    setOrchestratorProgress(prev => ({ ...prev, isOpen: false }));
+                    setOrchestratorProgress(prev => ({ ...prev, isOpen: false, needsReauth: false }));
                   }}
-                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl transition-all text-xs shadow-md"
+                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl transition-all text-xs shadow-md cursor-pointer"
                 >
                   اورکیسٹیٹر پائپ لائن پینل بند کریں
                 </button>
