@@ -44,6 +44,15 @@ export async function connectMongoDB() {
         db.collection('app_config').createIndex({ key: 1 }, { unique: true }),
       ]);
 
+      try {
+        await db.collection('app_tenants').createIndex(
+          { usernameLower: 1 },
+          { unique: true, partialFilterExpression: { usernameLower: { $type: 'string', $gt: '' } } }
+        );
+      } catch (idxErr) {
+        console.warn('Note: usernameLower index skipped or already handled:', idxErr instanceof Error ? idxErr.message : idxErr);
+      }
+
       client = mongoClient;
       dbInstance = db;
       lastConnectionError = null;

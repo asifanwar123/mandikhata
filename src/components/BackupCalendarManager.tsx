@@ -486,7 +486,7 @@ export default function BackupCalendarManager({
   const [isBackingUp, setIsBackingUp] = useState(false);
 
   // Reminder Inputs
-  const [remDate, setRemDate] = useState('2026-06-15');
+  const [remDate, setRemDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [remName, setRemName] = useState('');
   const [remAmount, setRemAmount] = useState<number>(0);
   const [remNote, setRemNote] = useState('');
@@ -772,7 +772,12 @@ export default function BackupCalendarManager({
               </div>
             </div>
 
-            {/* Grid directory cards layout replicating high-fidelity flyers */}
+            {/* Grid directory cards layout */}
+            {cardsList.length === 0 ? (
+              <div className="p-8 border-2 border-dashed border-stone-200 rounded-xl text-center text-stone-400 text-xs font-bold">
+                ابھی کوئی کاروباری وزٹنگ کارڈ شامل نہیں کیا گیا ہے۔
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {cardsList.map(card => (
                 <div
@@ -809,6 +814,7 @@ export default function BackupCalendarManager({
                 </div>
               ))}
             </div>
+            )}
           </div>
         )}
 

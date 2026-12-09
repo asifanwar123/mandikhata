@@ -11,11 +11,7 @@ import FooterBanner from './components/FooterBanner';
 import SaaSAdminPanel from './components/SaaSAdminPanel';
 
 import { Account, MarketInvoice, PurchaseInvoice, CollectionReceipt, PaymentVoucher, ExpenseRecord, JournalEntry, PromiseReminder, UserRole } from './types';
-import { 
-  INITIAL_ACCOUNTS, INITIAL_CUSTOMERS, INITIAL_SUPPLIERS, INITIAL_INVOICES, 
-  INITIAL_PURCHASES, INITIAL_RECEIPTS, INITIAL_PAYMENTS, INITIAL_EXPENSES, 
-  INITIAL_JOURNAL, INITIAL_WADAY 
-} from './utils/initialData';
+import { INITIAL_ACCOUNTS } from './utils/initialData';
 
 import { Lock, Unlock, HelpCircle, HardDriveDownload, Building, User, Mail, FileText, CheckCircle2, Key, CreditCard, Globe, Award, ShieldCheck, DollarSign, Smartphone, Plus, X, ChevronRight, Info, Sparkles, Copy, Eye, EyeOff, Printer, Download, Edit2, Trash2, Search } from 'lucide-react';
 
@@ -53,6 +49,66 @@ const formatCNIC = (value: string): string => {
     return `${digits.slice(0, 5)}-${digits.slice(5)}`;
   } else {
     return `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12, 13)}`;
+  }
+};
+
+const purgeLegacyDemoStorageOnce = () => {
+  try {
+    if (localStorage.getItem('mm_demo_purged_v2') === '1') return;
+    const legacyKeys = [
+      'mm_accounts',
+      'mm_invoices',
+      'mm_purchases',
+      'mm_receipts',
+      'mm_payments',
+      'mm_expenses',
+      'mm_journals',
+      'mm_reminders',
+      'mm_registered_tenants',
+      'mm_companyName',
+      'mm_companyAddress',
+      'mm_companyPhone',
+      'mm_companyKhataYear',
+      'mm_appLanguage',
+      'mm_appTheme',
+      'mm_showCurrencySign',
+      'mm_currencySymbol',
+      'mm_taxRate',
+      'mm_currentTenantId',
+      'saas_payments',
+      'saas_provisioning_logs',
+    ];
+    legacyKeys.forEach((k) => localStorage.removeItem(k));
+    localStorage.setItem('mm_demo_purged_v2', '1');
+  } catch {
+    // Ignore storage quota / access issues
+  }
+};
+
+purgeLegacyDemoStorageOnce();
+
+const getCleanBaseAccounts = (): Account[] =>
+  INITIAL_ACCOUNTS.map((acc) => ({ ...acc, openingBalance: 0 }));
+
+const getTenantKeyPrefix = (tenantId: string) =>
+  `mm_${tenantId ? tenantId : 'default'}_`;
+
+const readTenantStorageJson = <T,>(tenantId: string, field: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(`${getTenantKeyPrefix(tenantId)}${field}`);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+};
+
+const readTenantStorageString = (tenantId: string, field: string, fallback: string): string => {
+  try {
+    const raw = localStorage.getItem(`${getTenantKeyPrefix(tenantId)}${field}`);
+    return raw !== null ? raw : fallback;
+  } catch {
+    return fallback;
   }
 };
 
@@ -120,11 +176,14 @@ export default function App() {
 
   // Switcher to Show New Company Registration screen
   const [isNewRegistrationOpen, setIsNewRegistrationOpen] = useState(false);
-  
-  // Custom tenants storage
-  const [currentTenantId, setCurrentTenantId] = useState<string>(() => {
-    return localStorage.getItem('mm_currentTenantId') || '';
-  });
+  const [isRegSubmitting, setIsRegSubmitting] = useState(false);
+  const [pendingNewTenantSession, setPendingNewTenantSession] = useState<{
+    token: string;
+    company: RegisteredCompany;
+  } | null>(null);
+
+  // Active tenant scope (reset on logout; set on login/register/switch)
+  const [currentTenantId, setCurrentTenantId] = useState<string>('');
 
   const [tenants, setTenants] = useState<RegisteredCompany[]>(() => {
     const saved = localStorage.getItem('mm_registered_tenants');
@@ -259,62 +318,17 @@ export default function App() {
   });
 
 
-  // Primary State Managers (Syncing with localStorage for real offline persistence)
-  const [accounts, setAccounts] = useState<Account[]>(() => {
-    const tenantId = localStorage.getItem('mm_currentTenantId') || '';
-    const key = tenantId ? `mm_${tenantId}_accounts` : 'mm_accounts';
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : [...INITIAL_ACCOUNTS, ...INITIAL_CUSTOMERS, ...INITIAL_SUPPLIERS];
-  });
+  // Primary State Managers (Strictly isolated per tenant scope, zero demo data)
+  const activeLocalTenantRef = useRef<string>('default');
 
-  const [invoices, setInvoices] = useState<MarketInvoice[]>(() => {
-    const tenantId = localStorage.getItem('mm_currentTenantId') || '';
-    const key = tenantId ? `mm_${tenantId}_invoices` : 'mm_invoices';
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : INITIAL_INVOICES;
-  });
-
-  const [purchases, setPurchases] = useState<PurchaseInvoice[]>(() => {
-    const tenantId = localStorage.getItem('mm_currentTenantId') || '';
-    const key = tenantId ? `mm_${tenantId}_purchases` : 'mm_purchases';
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : INITIAL_PURCHASES;
-  });
-
-  const [receipts, setReceipts] = useState<CollectionReceipt[]>(() => {
-    const tenantId = localStorage.getItem('mm_currentTenantId') || '';
-    const key = tenantId ? `mm_${tenantId}_receipts` : 'mm_receipts';
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : INITIAL_RECEIPTS;
-  });
-
-  const [payments, setPayments] = useState<PaymentVoucher[]>(() => {
-    const tenantId = localStorage.getItem('mm_currentTenantId') || '';
-    const key = tenantId ? `mm_${tenantId}_payments` : 'mm_payments';
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : INITIAL_PAYMENTS;
-  });
-
-  const [expenses, setExpenses] = useState<ExpenseRecord[]>(() => {
-    const tenantId = localStorage.getItem('mm_currentTenantId') || '';
-    const key = tenantId ? `mm_${tenantId}_expenses` : 'mm_expenses';
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : INITIAL_EXPENSES;
-  });
-
-  const [journals, setJournals] = useState<JournalEntry[]>(() => {
-    const tenantId = localStorage.getItem('mm_currentTenantId') || '';
-    const key = tenantId ? `mm_${tenantId}_journals` : 'mm_journals';
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : INITIAL_JOURNAL;
-  });
-
-  const [reminders, setReminders] = useState<PromiseReminder[]>(() => {
-    const tenantId = localStorage.getItem('mm_currentTenantId') || '';
-    const key = tenantId ? `mm_${tenantId}_reminders` : 'mm_reminders';
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : INITIAL_WADAY;
-  });
+  const [accounts, setAccounts] = useState<Account[]>(() => getCleanBaseAccounts());
+  const [invoices, setInvoices] = useState<MarketInvoice[]>([]);
+  const [purchases, setPurchases] = useState<PurchaseInvoice[]>([]);
+  const [receipts, setReceipts] = useState<CollectionReceipt[]>([]);
+  const [payments, setPayments] = useState<PaymentVoucher[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
+  const [journals, setJournals] = useState<JournalEntry[]>([]);
+  const [reminders, setReminders] = useState<PromiseReminder[]>([]);
 
   // Current Navigation Tab Control (Top Navigation)
   // Options: 'dashboard', 'accounts_related', 'mandi_trade', 'reports', 'decisions', 'open_files', 'exit'
@@ -328,122 +342,139 @@ export default function App() {
   // User Authority level
   const [currentUserRole, setCurrentUserRole] = useState<UserRole>('Admin');
 
-  // Sync back state to localStorage automatically on state alteration with tenant prefix-awareness
+  // Software / Settings State (Scoped per tenant)
+  const [companyName, setCompanyName] = useState<string>('منڈی کھاتہ');
+  const [companyAddress, setCompanyAddress] = useState<string>('');
+  const [companyPhone, setCompanyPhone] = useState<string>('');
+  const [companyKhataYear, setCompanyKhataYear] = useState<string>('2026-2027');
+  const [appLanguage, setAppLanguage] = useState<string>('Urdu');
+  const [appTheme, setAppTheme] = useState<string>('Default');
+  const [showCurrencySign, setShowCurrencySign] = useState<boolean>(true);
+  const [currencySymbol, setCurrencySymbol] = useState<string>('Rs');
+  const [taxRate, setTaxRate] = useState<number>(2);
+
+  // MongoDB hydration & bidirectional persistence sync
+  const hydratedTenantKeyRef = useRef<string | null>(null);
+  const tenantsHydratedRef = useRef<boolean>(false);
+
+  const switchWorkspaceScope = React.useCallback(
+    (nextTenantId: string, tenantProfile?: Partial<RegisteredCompany> | null) => {
+      const normalizedScope = nextTenantId || 'default';
+      hydratedTenantKeyRef.current = null;
+      activeLocalTenantRef.current = normalizedScope;
+
+      setAccounts(readTenantStorageJson<Account[]>(nextTenantId, 'accounts', getCleanBaseAccounts()));
+      setInvoices(readTenantStorageJson<MarketInvoice[]>(nextTenantId, 'invoices', []));
+      setPurchases(readTenantStorageJson<PurchaseInvoice[]>(nextTenantId, 'purchases', []));
+      setReceipts(readTenantStorageJson<CollectionReceipt[]>(nextTenantId, 'receipts', []));
+      setPayments(readTenantStorageJson<PaymentVoucher[]>(nextTenantId, 'payments', []));
+      setExpenses(readTenantStorageJson<ExpenseRecord[]>(nextTenantId, 'expenses', []));
+      setJournals(readTenantStorageJson<JournalEntry[]>(nextTenantId, 'journals', []));
+      setReminders(readTenantStorageJson<PromiseReminder[]>(nextTenantId, 'reminders', []));
+
+      const defaultCompName = tenantProfile?.companyName || 'منڈی کھاتہ';
+      const defaultCompAddr = tenantProfile
+        ? [tenantProfile.address, tenantProfile.city].filter(Boolean).join('، ')
+        : '';
+      const defaultCompPhone = tenantProfile?.ownerPhone || '';
+      const defaultLang = tenantProfile?.preferredLanguage || 'Urdu';
+      const defaultCurrency = tenantProfile?.preferredCurrency === 'USD' ? 'US $' : 'Rs';
+
+      setCompanyName(readTenantStorageString(nextTenantId, 'companyName', defaultCompName));
+      setCompanyAddress(readTenantStorageString(nextTenantId, 'companyAddress', defaultCompAddr));
+      setCompanyPhone(readTenantStorageString(nextTenantId, 'companyPhone', defaultCompPhone));
+      setCompanyKhataYear(readTenantStorageString(nextTenantId, 'companyKhataYear', '2026-2027'));
+      setAppLanguage(readTenantStorageString(nextTenantId, 'appLanguage', defaultLang));
+      setAppTheme(readTenantStorageString(nextTenantId, 'appTheme', 'Default'));
+      setShowCurrencySign(readTenantStorageString(nextTenantId, 'showCurrencySign', 'true') !== 'false');
+      setCurrencySymbol(readTenantStorageString(nextTenantId, 'currencySymbol', defaultCurrency));
+      const savedTax = readTenantStorageString(nextTenantId, 'taxRate', '2');
+      setTaxRate(parseFloat(savedTax) || 2);
+
+      setCurrentTenantId(nextTenantId);
+    },
+    []
+  );
+
+  // Sync back state to localStorage ONLY when activeLocalTenantRef matches currentTenantId
   useEffect(() => {
-    const key = currentTenantId ? `mm_${currentTenantId}_accounts` : 'mm_accounts';
-    localStorage.setItem(key, JSON.stringify(accounts));
+    const scope = currentTenantId || 'default';
+    if (activeLocalTenantRef.current !== scope) return;
+    localStorage.setItem(`${getTenantKeyPrefix(currentTenantId)}accounts`, JSON.stringify(accounts));
   }, [accounts, currentTenantId]);
 
   useEffect(() => {
-    const key = currentTenantId ? `mm_${currentTenantId}_invoices` : 'mm_invoices';
-    localStorage.setItem(key, JSON.stringify(invoices));
+    const scope = currentTenantId || 'default';
+    if (activeLocalTenantRef.current !== scope) return;
+    localStorage.setItem(`${getTenantKeyPrefix(currentTenantId)}invoices`, JSON.stringify(invoices));
   }, [invoices, currentTenantId]);
 
   useEffect(() => {
-    const key = currentTenantId ? `mm_${currentTenantId}_purchases` : 'mm_purchases';
-    localStorage.setItem(key, JSON.stringify(purchases));
+    const scope = currentTenantId || 'default';
+    if (activeLocalTenantRef.current !== scope) return;
+    localStorage.setItem(`${getTenantKeyPrefix(currentTenantId)}purchases`, JSON.stringify(purchases));
   }, [purchases, currentTenantId]);
 
   useEffect(() => {
-    const key = currentTenantId ? `mm_${currentTenantId}_receipts` : 'mm_receipts';
-    localStorage.setItem(key, JSON.stringify(receipts));
+    const scope = currentTenantId || 'default';
+    if (activeLocalTenantRef.current !== scope) return;
+    localStorage.setItem(`${getTenantKeyPrefix(currentTenantId)}receipts`, JSON.stringify(receipts));
   }, [receipts, currentTenantId]);
 
   useEffect(() => {
-    const key = currentTenantId ? `mm_${currentTenantId}_payments` : 'mm_payments';
-    localStorage.setItem(key, JSON.stringify(payments));
+    const scope = currentTenantId || 'default';
+    if (activeLocalTenantRef.current !== scope) return;
+    localStorage.setItem(`${getTenantKeyPrefix(currentTenantId)}payments`, JSON.stringify(payments));
   }, [payments, currentTenantId]);
 
   useEffect(() => {
-    const key = currentTenantId ? `mm_${currentTenantId}_expenses` : 'mm_expenses';
-    localStorage.setItem(key, JSON.stringify(expenses));
+    const scope = currentTenantId || 'default';
+    if (activeLocalTenantRef.current !== scope) return;
+    localStorage.setItem(`${getTenantKeyPrefix(currentTenantId)}expenses`, JSON.stringify(expenses));
   }, [expenses, currentTenantId]);
 
   useEffect(() => {
-    const key = currentTenantId ? `mm_${currentTenantId}_journals` : 'mm_journals';
-    localStorage.setItem(key, JSON.stringify(journals));
+    const scope = currentTenantId || 'default';
+    if (activeLocalTenantRef.current !== scope) return;
+    localStorage.setItem(`${getTenantKeyPrefix(currentTenantId)}journals`, JSON.stringify(journals));
   }, [journals, currentTenantId]);
 
   useEffect(() => {
-    const key = currentTenantId ? `mm_${currentTenantId}_reminders` : 'mm_reminders';
-    localStorage.setItem(key, JSON.stringify(reminders));
+    const scope = currentTenantId || 'default';
+    if (activeLocalTenantRef.current !== scope) return;
+    localStorage.setItem(`${getTenantKeyPrefix(currentTenantId)}reminders`, JSON.stringify(reminders));
   }, [reminders, currentTenantId]);
 
-  // Software / Settings State
-  const [companyName, setCompanyName] = useState<string>(() => {
-    return localStorage.getItem('mm_companyName') || 'ممتاز حسین اینڈ سنز';
-  });
-  const [companyAddress, setCompanyAddress] = useState<string>(() => {
-    return localStorage.getItem('mm_companyAddress') || 'دوکان نمبر 34، نئی ماڈل فروٹ و سبزی منڈی غلہ منڈی روڈ لودھراں';
-  });
-  const [companyPhone, setCompanyPhone] = useState<string>(() => {
-    return localStorage.getItem('mm_companyPhone') || '0300-8692311 | 0300-4194395';
-  });
-  const [companyKhataYear, setCompanyKhataYear] = useState<string>(() => {
-    return localStorage.getItem('mm_companyKhataYear') || '2026-2027';
-  });
-  const [appLanguage, setAppLanguage] = useState<string>(() => {
-    return localStorage.getItem('mm_appLanguage') || 'Urdu';
-  });
-  const [appTheme, setAppTheme] = useState<string>(() => {
-    return localStorage.getItem('mm_appTheme') || 'Default';
-  });
-  const [showCurrencySign, setShowCurrencySign] = useState<boolean>(() => {
-    return localStorage.getItem('mm_showCurrencySign') !== 'false';
-  });
-  const [currencySymbol, setCurrencySymbol] = useState<string>(() => {
-    return localStorage.getItem('mm_currencySymbol') || 'Rs';
-  });
-  const [taxRate, setTaxRate] = useState<number>(() => {
-    const saved = localStorage.getItem('mm_taxRate');
-    return saved ? parseFloat(saved) : 2;
-  });
-
-  // Keep these settings in localStorage
   useEffect(() => {
-    localStorage.setItem('mm_companyName', companyName);
-  }, [companyName]);
-
-  useEffect(() => {
-    localStorage.setItem('mm_companyAddress', companyAddress);
-  }, [companyAddress]);
-
-  useEffect(() => {
-    localStorage.setItem('mm_companyPhone', companyPhone);
-  }, [companyPhone]);
-
-  useEffect(() => {
-    localStorage.setItem('mm_companyKhataYear', companyKhataYear);
-  }, [companyKhataYear]);
-
-  useEffect(() => {
-    localStorage.setItem('mm_appLanguage', appLanguage);
-  }, [appLanguage]);
-
-  useEffect(() => {
-    localStorage.setItem('mm_appTheme', appTheme);
-  }, [appTheme]);
-
-  useEffect(() => {
-    localStorage.setItem('mm_showCurrencySign', String(showCurrencySign));
-  }, [showCurrencySign]);
-
-  useEffect(() => {
-    localStorage.setItem('mm_currencySymbol', currencySymbol);
-  }, [currencySymbol]);
-
-  useEffect(() => {
-    localStorage.setItem('mm_taxRate', String(taxRate));
-  }, [taxRate]);
+    const scope = currentTenantId || 'default';
+    if (activeLocalTenantRef.current !== scope) return;
+    const prefix = getTenantKeyPrefix(currentTenantId);
+    localStorage.setItem(`${prefix}companyName`, companyName);
+    localStorage.setItem(`${prefix}companyAddress`, companyAddress);
+    localStorage.setItem(`${prefix}companyPhone`, companyPhone);
+    localStorage.setItem(`${prefix}companyKhataYear`, companyKhataYear);
+    localStorage.setItem(`${prefix}appLanguage`, appLanguage);
+    localStorage.setItem(`${prefix}appTheme`, appTheme);
+    localStorage.setItem(`${prefix}showCurrencySign`, String(showCurrencySign));
+    localStorage.setItem(`${prefix}currencySymbol`, currencySymbol);
+    localStorage.setItem(`${prefix}taxRate`, String(taxRate));
+  }, [
+    currentTenantId,
+    companyName,
+    companyAddress,
+    companyPhone,
+    companyKhataYear,
+    appLanguage,
+    appTheme,
+    showCurrencySign,
+    currencySymbol,
+    taxRate,
+  ]);
 
   // Synchronous sync of registered tenants to localStorage cache
   useEffect(() => {
     localStorage.setItem('mm_registered_tenants', JSON.stringify(tenants));
   }, [tenants]);
-
-  // MongoDB hydration & bidirectional persistence sync
-  const hydratedTenantKeyRef = useRef<string | null>(null);
-  const tenantsHydratedRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!isAuthenticated || !authToken || !authStatus.mongoConnected) {
@@ -458,20 +489,21 @@ export default function App() {
       try {
         const res = await fetch(`/api/db/state/${encodeURIComponent(tenantKey)}`, {
           headers: { Authorization: `Bearer ${authToken}` },
+          cache: 'no-store',
         });
         if (!res.ok || cancelled) return;
         const data = await res.json();
         if (cancelled) return;
 
         if (data.exists) {
-          if (Array.isArray(data.accounts)) setAccounts(data.accounts);
-          if (Array.isArray(data.invoices)) setInvoices(data.invoices);
-          if (Array.isArray(data.purchases)) setPurchases(data.purchases);
-          if (Array.isArray(data.receipts)) setReceipts(data.receipts);
-          if (Array.isArray(data.payments)) setPayments(data.payments);
-          if (Array.isArray(data.expenses)) setExpenses(data.expenses);
-          if (Array.isArray(data.journals)) setJournals(data.journals);
-          if (Array.isArray(data.reminders)) setReminders(data.reminders);
+          setAccounts(Array.isArray(data.accounts) && data.accounts.length > 0 ? data.accounts : getCleanBaseAccounts());
+          setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
+          setPurchases(Array.isArray(data.purchases) ? data.purchases : []);
+          setReceipts(Array.isArray(data.receipts) ? data.receipts : []);
+          setPayments(Array.isArray(data.payments) ? data.payments : []);
+          setExpenses(Array.isArray(data.expenses) ? data.expenses : []);
+          setJournals(Array.isArray(data.journals) ? data.journals : []);
+          setReminders(Array.isArray(data.reminders) ? data.reminders : []);
           if (data.settings && typeof data.settings === 'object') {
             if (typeof data.settings.companyName === 'string') setCompanyName(data.settings.companyName);
             if (typeof data.settings.companyAddress === 'string') setCompanyAddress(data.settings.companyAddress);
@@ -484,6 +516,39 @@ export default function App() {
             if (typeof data.settings.taxRate === 'number') setTaxRate(data.settings.taxRate);
           }
         } else {
+          // Initialize clean isolated empty state for this user (never leak another user's state)
+          const matchedTenant = currentTenantId ? tenants.find((t) => t.companyId === currentTenantId) : null;
+          const freshAccounts = getCleanBaseAccounts();
+          const freshSettings = {
+            companyName: matchedTenant?.companyName || 'منڈی کھاتہ',
+            companyAddress: matchedTenant ? [matchedTenant.address, matchedTenant.city].filter(Boolean).join('، ') : '',
+            companyPhone: matchedTenant?.ownerPhone || '',
+            companyKhataYear: '2026-2027',
+            appLanguage: matchedTenant?.preferredLanguage || 'Urdu',
+            appTheme: 'Default',
+            showCurrencySign: true,
+            currencySymbol: matchedTenant?.preferredCurrency === 'USD' ? 'US $' : 'Rs',
+            taxRate: 2,
+          };
+
+          setAccounts(freshAccounts);
+          setInvoices([]);
+          setPurchases([]);
+          setReceipts([]);
+          setPayments([]);
+          setExpenses([]);
+          setJournals([]);
+          setReminders([]);
+          setCompanyName(freshSettings.companyName);
+          setCompanyAddress(freshSettings.companyAddress);
+          setCompanyPhone(freshSettings.companyPhone);
+          setCompanyKhataYear(freshSettings.companyKhataYear);
+          setAppLanguage(freshSettings.appLanguage);
+          setAppTheme(freshSettings.appTheme);
+          setShowCurrencySign(freshSettings.showCurrencySign);
+          setCurrencySymbol(freshSettings.currencySymbol);
+          setTaxRate(freshSettings.taxRate);
+
           await fetch(`/api/db/state/${encodeURIComponent(tenantKey)}`, {
             method: 'PUT',
             headers: {
@@ -491,31 +556,21 @@ export default function App() {
               Authorization: `Bearer ${authToken}`,
             },
             body: JSON.stringify({
-              accounts,
-              invoices,
-              purchases,
-              receipts,
-              payments,
-              expenses,
-              journals,
-              reminders,
-              settings: {
-                companyName,
-                companyAddress,
-                companyPhone,
-                companyKhataYear,
-                appLanguage,
-                appTheme,
-                showCurrencySign,
-                currencySymbol,
-                taxRate,
-              },
+              accounts: freshAccounts,
+              invoices: [],
+              purchases: [],
+              receipts: [],
+              payments: [],
+              expenses: [],
+              journals: [],
+              reminders: [],
+              settings: freshSettings,
             }),
           });
         }
         hydratedTenantKeyRef.current = tenantKey;
       } catch {
-        // Keep local cache active if network call fails
+        // Keep local tenant-scoped cache active if network call fails
       }
     };
 
@@ -595,13 +650,12 @@ export default function App() {
     let cancelled = false;
     fetch('/api/db/tenants', {
       headers: { Authorization: `Bearer ${authToken}` },
+      cache: 'no-store',
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data || !Array.isArray(data.tenants)) return;
-        if (data.tenants.length > 0) {
-          setTenants(data.tenants);
-        }
+        setTenants(data.tenants);
         tenantsHydratedRef.current = true;
       })
       .catch(() => {});
@@ -726,10 +780,10 @@ export default function App() {
         setClaimError(data.error || 'ایڈمن سیٹ اپ ناکام رہا۔');
         return;
       }
+      switchWorkspaceScope('', null);
       setAuthStatus((prev) => ({ ...prev, adminConfigured: true }));
       setAuthToken(data.token);
       setAuthRole('superadmin');
-      setCurrentTenantId('');
       setUsername(data.displayName || claimUsername.trim() || 'Admin');
       setIsAuthenticated(true);
       setClaimPasscode('');
@@ -765,16 +819,10 @@ export default function App() {
       const data = await res.json();
 
       if (res.ok && data.token) {
+        const nextTenantId = data.role === 'tenant' ? String(data.tenantId || '') : '';
+        switchWorkspaceScope(nextTenantId, data.tenant || null);
         setAuthToken(data.token);
         setAuthRole(data.role === 'tenant' ? 'tenant' : 'superadmin');
-        setCurrentTenantId(data.tenantId || '');
-        if (data.tenant) {
-          setCompanyName(data.tenant.companyName);
-          setCompanyAddress((data.tenant.address || '') + (data.tenant.city ? '، ' + data.tenant.city : ''));
-          setCompanyPhone(data.tenant.ownerPhone || '');
-          setAppLanguage(data.tenant.preferredLanguage || 'Urdu');
-          setCurrencySymbol(data.tenant.preferredCurrency === 'PKR' ? 'Rs' : 'US $');
-        }
         setIsAuthenticated(true);
         setPinError('');
         setUsername(data.displayName || cleanUser);
@@ -787,26 +835,7 @@ export default function App() {
         return;
       }
 
-      // Offline fallback ONLY for local non-MongoDB tenants when MongoDB is not connected
-      if (!authStatus.mongoConnected && cleanUser.toLowerCase() !== 'admin' && cleanUser !== 'ایڈمن') {
-        const matchedTenant = tenants.find(
-          (t) => t.username.toLowerCase() === cleanUser.toLowerCase() && t.passwordConfirm === cleanPass
-        );
-        if (matchedTenant) {
-          setCurrentTenantId(matchedTenant.companyId);
-          setCompanyName(matchedTenant.companyName);
-          setCompanyAddress(matchedTenant.address + '، ' + matchedTenant.city);
-          setCompanyPhone(matchedTenant.ownerPhone);
-          setAppLanguage(matchedTenant.preferredLanguage);
-          setCurrencySymbol(matchedTenant.preferredCurrency === 'PKR' ? 'Rs' : 'US $');
-          setIsAuthenticated(true);
-          setPinError('');
-          setUsername(matchedTenant.ownerName);
-          return;
-        }
-      }
-
-      setPinError('غلط صارف نام یا پاس ورڈ درج کیا گیا ہے۔');
+      setPinError(data?.error || 'غلط صارف نام یا پاس ورڈ درج کیا گیا ہے۔');
     } catch {
       setPinError('لاگ ان سرور سے رابطہ ممکن نہیں ہو سکا۔');
     } finally {
@@ -883,7 +912,8 @@ export default function App() {
 
   // Compute live summaries for main footer stats
   const totalCashInHand = () => {
-    let cash = 250000; // Original opening balance of cash account 10001
+    const cashAcc = accounts.find(a => a.id === '10001');
+    let cash = cashAcc ? cashAcc.openingBalance : 0;
     journals.forEach(j => {
       if (j.debitAccountId === '10001') cash += j.debitAmount;
       if (j.creditAccountId === '10001') cash -= j.creditAmount;
@@ -992,10 +1022,12 @@ export default function App() {
           <div className="p-4 flex gap-2">
             <button
               onClick={() => {
-                setCurrentTenantId('');
+                switchWorkspaceScope('', null);
                 setAuthToken(null);
+                setAuthRole('superadmin');
                 setIsAuthenticated(false);
                 setPinCode('');
+                setEnteredPassword('');
                 setCurrentTab('dashboard');
               }}
               className="flex-1 bg-red-700 hover:bg-red-850 text-white font-bold text-xs py-3 rounded-lg cursor-pointer flex items-center justify-center text-center shadow-md transition-all active:scale-[0.98] select-none"
@@ -1081,9 +1113,16 @@ export default function App() {
               {/* Main Call to Action */}
               <button
                 onClick={() => {
+                  const createdComp = newRegSuccessDetails;
+                  switchWorkspaceScope(createdComp.companyId, createdComp);
+                  if (pendingNewTenantSession?.token) {
+                    setAuthToken(pendingNewTenantSession.token);
+                    setAuthRole('tenant');
+                  }
+                  setUsername(createdComp.ownerName);
+                  setPendingNewTenantSession(null);
                   setNewRegSuccessDetails(null);
                   setIsAuthenticated(true);
-                  setUsername(newRegSuccessDetails.ownerName);
                 }}
                 className="w-full bg-[#8DB600] text-white py-3 rounded-xl font-bold hover:bg-[#7BA100] transition-colors cursor-pointer text-center text-sm shadow-md flex justify-center items-center gap-2 "
               >
@@ -1098,7 +1137,7 @@ export default function App() {
 
     // 2. Company Registration Screen (SaaS Onboarding)
     if (isNewRegistrationOpen) {
-      const handleRegSubmit = (e: React.FormEvent) => {
+      const handleRegSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         
         if (!regForm.companyName.trim()) {
@@ -1113,12 +1152,12 @@ export default function App() {
           alert('براہ کرم موبائل نمبر درج کریں۔');
           return;
         }
-        if (!regForm.username.trim()) {
-          alert('براہ کرم لاگ ان یوزرنیم درج کریں۔');
+        if (regForm.username.trim().length < 2) {
+          alert('براہ کرم کم از کم 2 حروف کا لاگ ان یوزرنیم درج کریں۔');
           return;
         }
-        if (!regForm.password.trim()) {
-          alert('براہ کرم پاس ورڈ درج کریں۔');
+        if (regForm.password.trim().length < 4) {
+          alert('پاس ورڈ کم از کم 4 حروف کا ہونا لازمی ہے۔');
           return;
         }
         if (regForm.password !== regForm.confirmPassword) {
@@ -1129,59 +1168,65 @@ export default function App() {
           alert('آگے بڑھنے کے لیے شرائط و ضوابط اور پرائیویسی پالیسی سے اتفاق لازمی ہے۔');
           return;
         }
+        if (!authToken || authRole !== 'superadmin') {
+          alert('ماسٹر پن تصدیقی سیشن ختم ہو گیا ہے۔ براہ کرم دوبارہ پن کوڈ درج کریں۔');
+          return;
+        }
 
-        // Generate values
         const randomId = 'MK-' + Math.floor(10000 + Math.random() * 90000).toString();
         const seg = () => Math.floor(1000 + Math.random() * 9000).toString();
         const randomSubCode = `${seg()}-${seg()}-${seg()}`;
 
         const newCompany: RegisteredCompany = {
           companyId: randomId,
-          companyName: regForm.companyName,
+          companyName: regForm.companyName.trim(),
           businessType: regForm.businessType,
-          address: regForm.address || 'غلا منڈی روڈ، سبزی منڈی',
-          city: regForm.city || 'منڈی ٹاؤن',
+          address: regForm.address.trim(),
+          city: regForm.city.trim(),
           country: regForm.country,
-          ownerName: regForm.ownerName,
-          ownerPhone: regForm.ownerPhone,
-          emailAddress: regForm.emailAddress || 'mandi_owner@domain.com',
+          ownerName: regForm.ownerName.trim(),
+          ownerPhone: regForm.ownerPhone.trim(),
+          emailAddress: regForm.emailAddress.trim(),
           cnicTax: regForm.cnicTax,
-          username: regForm.username,
-          passwordConfirm: regForm.password,
+          username: regForm.username.trim(),
+          passwordConfirm: regForm.password.trim(),
           subscriptionCode: randomSubCode,
           subscriptionPlan: regForm.subscriptionPlan,
           preferredLanguage: regForm.preferredLanguage,
           preferredCurrency: regForm.preferredCurrency,
           status: 'trial',
-          createdAt: new Date().toLocaleDateString()
+          createdAt: new Date().toISOString().split('T')[0]
         };
 
-        // Save to MongoDB if superadmin session is active
-        if (authToken && authRole === 'superadmin') {
-          fetch('/api/db/tenants/register', {
+        setIsRegSubmitting(true);
+        try {
+          const res = await fetch('/api/db/tenants/register', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${authToken}`,
             },
             body: JSON.stringify(newCompany),
-          }).catch(() => {});
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            alert(data?.error || 'MongoDB ڈیٹا بیس میں اکاؤنٹ محفوظ نہیں ہو سکا۔');
+            return;
+          }
+
+          const savedTenant = data.tenant || { ...newCompany, passwordConfirm: '••••••••' };
+          setTenants((prev) => [...prev.filter((t) => t.companyId !== savedTenant.companyId), savedTenant]);
+          setPendingNewTenantSession({
+            token: data.tenantToken || '',
+            company: newCompany,
+          });
+          setNewRegSuccessDetails(newCompany);
+          setIsNewRegistrationOpen(false);
+        } catch {
+          alert('سرور سے رابطہ ممکن نہیں ہو سکا۔ نیا یوزرنیم اور پاس ورڈ محفوظ نہیں ہوا۔');
+        } finally {
+          setIsRegSubmitting(false);
         }
-
-        const updated = [...tenants, { ...newCompany, passwordConfirm: '••••••••' }];
-        setTenants(updated);
-        localStorage.setItem('mm_registered_tenants', JSON.stringify(updated));
-
-        // Auto-configure company defaults instantly!
-        setCompanyName(newCompany.companyName);
-        setCompanyAddress(newCompany.address + '، ' + newCompany.city);
-        setCompanyPhone(newCompany.ownerPhone);
-        setAppLanguage(newCompany.preferredLanguage);
-        setCurrencySymbol(newCompany.preferredCurrency === 'PKR' ? 'Rs' : 'US $');
-
-        // Show ticket overlay
-        setNewRegSuccessDetails(newCompany);
-        setIsNewRegistrationOpen(false);
       };
 
       return (
@@ -1211,7 +1256,7 @@ export default function App() {
                     <label className="block text-xs font-semibold text-stone-600">منڈی کمپنی یا آڑھت کا نام * :</label>
                     <input 
                       type="text" 
-                      placeholder="مثال: ممتاز حسین فروٹ ایجنسی" 
+                      placeholder="مثال: بسم اللہ فروٹ ایجنسی" 
                       value={regForm.companyName}
                       onChange={e => setRegForm({...regForm, companyName: e.target.value})}
                       className="w-full p-2.5 border border-stone-300 rounded-lg text-xs outline-none focus:border-[#8DB600]"
@@ -1239,7 +1284,7 @@ export default function App() {
                     <label className="block text-xs font-semibold text-stone-600">منڈی کا مکمل پتہ (گلی، ہاؤس یا دکان نمبر) :</label>
                     <input 
                       type="text" 
-                      placeholder="دکان نمبر 34، غلہ منڈی روڈ" 
+                      placeholder="دکان نمبر، غلہ / سبزی منڈی روڈ" 
                       value={regForm.address}
                       onChange={e => setRegForm({...regForm, address: e.target.value})}
                       className="w-full p-2.5 border border-stone-300 rounded-lg text-xs outline-none focus:border-[#8DB600]"
@@ -1249,7 +1294,7 @@ export default function App() {
                     <label className="block text-xs font-semibold text-stone-600">شہر کا نام :</label>
                     <input 
                       type="text" 
-                      placeholder="لودھراں" 
+                      placeholder="شہر کا نام" 
                       value={regForm.city}
                       onChange={e => setRegForm({...regForm, city: e.target.value})}
                       className="w-full p-2.5 border border-stone-300 rounded-lg text-xs outline-none focus:border-[#8DB600]"
@@ -1288,7 +1333,7 @@ export default function App() {
                     <label className="block text-xs font-semibold text-stone-600">مالک کا پورا نام * :</label>
                     <input 
                       type="text" 
-                      placeholder="مثال: مہر ممتاز حسین لنگڑیال" 
+                      placeholder="مالک کا نام درج کریں" 
                       value={regForm.ownerName}
                       onChange={e => setRegForm({...regForm, ownerName: e.target.value})}
                       className="w-full p-2.5 border border-stone-300 rounded-lg text-xs outline-none focus:border-[#8DB600]"
@@ -1502,10 +1547,11 @@ export default function App() {
               <div className="flex flex-col sm:flex-row-reverse gap-3 pt-6 border-t font-sans">
                 <button
                   type="submit"
-                  className="bg-emerald-600 text-white px-8 py-3 rounded-xl font-bold cursor-pointer hover:bg-emerald-700 transition-colors shadow flex items-center justify-center gap-2"
+                  disabled={isRegSubmitting}
+                  className="bg-emerald-600 text-white px-8 py-3 rounded-xl font-bold cursor-pointer hover:bg-emerald-700 transition-colors shadow flex items-center justify-center gap-2 disabled:opacity-60"
                 >
                   <CheckCircle2 className="w-5 h-5" />
-                  <span>کمپنی اکاؤنٹ تیار کریں (Create Account)</span>
+                  <span>{isRegSubmitting ? 'ڈیٹا بیس میں محفوظ ہو رہا ہے...' : 'کمپنی اکاؤنٹ تیار کریں (Create Account)'}</span>
                 </button>
                 <button
                   type="button"
@@ -2035,6 +2081,12 @@ export default function App() {
               setAuthRole('superadmin');
               setUsername(updatedName);
             }}
+            onSwitchWorkspace={(t) => {
+              switchWorkspaceScope(t.companyId, t);
+              setUsername(t.ownerName);
+              setCurrentTab('dashboard');
+              setIsAuthenticated(true);
+            }}
           />
         )}
       </div>
@@ -2157,6 +2209,8 @@ export default function App() {
                 invoices={invoices}
                 purchases={purchases}
                 onAddReminder={handleAddReminder}
+                companyName={companyName}
+                companyAddress={companyAddress}
                 onClose={() => { setActiveSubModule(''); setCurrentTab('dashboard'); }}
               />
             )}
@@ -2173,6 +2227,8 @@ export default function App() {
                 invoices={invoices}
                 purchases={purchases}
                 onAddReminder={handleAddReminder}
+                companyName={companyName}
+                companyAddress={companyAddress}
                 onClose={() => { setActiveSubModule(''); setCurrentTab('dashboard'); }}
               />
             )}
@@ -2219,6 +2275,8 @@ export default function App() {
                 initialSelectedAccountId={selectedLedgerAccountId}
                 invoices={invoices}
                 purchases={purchases}
+                companyName={companyName}
+                companyAddress={companyAddress}
                 onClose={() => { setActiveSubModule(''); setCurrentTab('dashboard'); }}
               />
             )}
@@ -2577,7 +2635,7 @@ export default function App() {
                               className="w-full p-1.5 border rounded text-stone-800 outline-none focus:border-[#8DB600]"
                               value={accountFormData.address}
                               onChange={(e) => setAccountFormData({ ...accountFormData, address: e.target.value })}
-                              placeholder="لودھراں منڈی روڈ"
+                              placeholder="شہر یا منڈی کا پتہ"
                             />
                           </div>
                         </div>
@@ -2685,6 +2743,10 @@ export default function App() {
                 setInvoices={setInvoices}
                 setPurchases={setPurchases}
                 setJournals={setJournals}
+                companyName={companyName}
+                companyAddress={companyAddress}
+                showCurrencySign={showCurrencySign}
+                currencySymbol={currencySymbol}
                 onClose={() => setCurrentTab('dashboard')}
                 onAddReturnItem={(ret) => {
                   // Post journal entry representing returned amount
@@ -2713,6 +2775,10 @@ export default function App() {
                 setInvoices={setInvoices}
                 setPurchases={setPurchases}
                 setJournals={setJournals}
+                companyName={companyName}
+                companyAddress={companyAddress}
+                showCurrencySign={showCurrencySign}
+                currencySymbol={currencySymbol}
                 onClose={() => setCurrentTab('dashboard')}
                 onAddReturnItem={() => {}}
               />
@@ -2731,6 +2797,10 @@ export default function App() {
             expenses={expenses}
             journals={journals}
             initialReport={reportsInitialReport}
+            companyName={companyName}
+            companyAddress={companyAddress}
+            showCurrencySign={showCurrencySign}
+            currencySymbol={currencySymbol}
             onClose={() => setCurrentTab('dashboard')}
           />
         )}
@@ -2939,6 +3009,12 @@ export default function App() {
             setAuthToken(token);
             setAuthRole('superadmin');
             setUsername(updatedName);
+          }}
+          onSwitchWorkspace={(t) => {
+            switchWorkspaceScope(t.companyId, t);
+            setUsername(t.ownerName);
+            setCurrentTab('dashboard');
+            setIsAuthenticated(true);
           }}
         />
       )}

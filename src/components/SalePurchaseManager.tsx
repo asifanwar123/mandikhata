@@ -15,6 +15,10 @@ interface SalePurchaseManagerProps {
   setPurchases?: React.Dispatch<React.SetStateAction<PurchaseInvoice[]>>;
   setJournals?: React.Dispatch<React.SetStateAction<JournalEntry[]>>;
   onClose?: () => void;
+  companyName?: string;
+  companyAddress?: string;
+  showCurrencySign?: boolean;
+  currencySymbol?: string;
 }
 
 export default function SalePurchaseManager({
@@ -28,7 +32,11 @@ export default function SalePurchaseManager({
   setInvoices,
   setPurchases,
   setJournals,
-  onClose
+  onClose,
+  companyName = 'منڈی کھاتہ',
+  companyAddress = '',
+  showCurrencySign = true,
+  currencySymbol = 'Rs'
 }: SalePurchaseManagerProps) {
   const isSale = invoiceType === 'Sale';
   
@@ -36,8 +44,6 @@ export default function SalePurchaseManager({
   const [viewMode, setViewMode] = useState<'form' | 'list'>('form');
 
   // Currency utility
-  const showCurrencySign = localStorage.getItem('mm_showCurrencySign') !== 'false';
-  const currencySymbol = localStorage.getItem('mm_currencySymbol') || 'Rs';
   const formatCurrency = (amount: number) => {
     if (!showCurrencySign) return amount.toLocaleString();
     return `${amount.toLocaleString()} ${currencySymbol}`;
@@ -1079,8 +1085,8 @@ export default function SalePurchaseManager({
             
             <div id="print-sheet-printable" className="p-4 border-2 border-stone-200 rounded text-stone-900 font-sans">
               <div className="text-center mb-4">
-                <h2 className="text-xl font-black text-[#7BA100] tracking-tight">ممتاز حسین اینڈ سنز</h2>
-                <p className="text-[10px] text-stone-500 font-bold">کمیشن ایجنٹس سبزی و فروٹ، غلہ منڈی لودھراں</p>
+                <h2 className="text-xl font-black text-[#7BA100] tracking-tight">{companyName}</h2>
+                <p className="text-[10px] text-stone-500 font-bold">{companyAddress || 'سبزی و فروٹ منڈی کمیشن ایجنٹ'}</p>
                 <div className="border-b-2 border-double border-stone-400 my-1"></div>
               </div>
 
@@ -1144,7 +1150,7 @@ export default function SalePurchaseManager({
               </div>
 
               <div className="text-center text-[8px] text-stone-400 mt-6 font-bold">
-                برائے مہربانی بل کی تسلی موقع پر کر لیں۔ گھر جانے کے بعد کٹوتی قابل قبول نہ ہو گی۔ شکریہ منجانب آڑھتی لودھراں۔
+                برائے مہربانی بل کی تسلی موقع پر کر لیں۔ گھر جانے کے بعد کٹوتی قابل قبول نہ ہو گی۔ شکریہ منجانب {companyName}۔
               </div>
             </div>
 

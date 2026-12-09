@@ -12,6 +12,10 @@ interface ReportsViewerProps {
   journals: JournalEntry[];
   initialReport?: 'trial' | 'pl' | 'cash_book' | 'receivables' | 'payables' | 'sales_report' | 'group_receivables' | 'bill_details' | 'summary_details';
   onClose?: () => void;
+  companyName?: string;
+  companyAddress?: string;
+  showCurrencySign?: boolean;
+  currencySymbol?: string;
 }
 
 export default function ReportsViewer({
@@ -23,7 +27,11 @@ export default function ReportsViewer({
   expenses,
   journals,
   initialReport,
-  onClose
+  onClose,
+  companyName = 'منڈی کھاتہ',
+  companyAddress = '',
+  showCurrencySign = true,
+  currencySymbol = 'Rs'
 }: ReportsViewerProps) {
   
   const [activeReport, setActiveReport] = useState<'trial' | 'pl' | 'cash_book' | 'receivables' | 'payables' | 'sales_report' | 'group_receivables' | 'bill_details' | 'summary_details'>(initialReport || 'trial');
@@ -68,9 +76,6 @@ export default function ReportsViewer({
     }
   }, [initialReport]);
 
-  // Read currency settings dynamically from localStorage
-  const showCurrencySign = localStorage.getItem('mm_showCurrencySign') !== 'false';
-  const currencySymbol = localStorage.getItem('mm_currencySymbol') || 'Rs';
   const formatCurrency = (amount: number) => {
     if (!showCurrencySign) return amount.toLocaleString();
     return `${amount.toLocaleString()} ${currencySymbol}`;
@@ -1551,7 +1556,8 @@ export default function ReportsViewer({
 
   // 3. CASH BOOK CALCULATOR
   const getCashBook = () => {
-    let currentCash = 250000; // default cash opening balance from 10001
+    const cashAcc = accounts.find(a => a.id === '10001');
+    let currentCash = cashAcc ? cashAcc.openingBalance : 0;
     const cashJournals = journals
       .filter(j => j.debitAccountId === '10001' || j.creditAccountId === '10001')
       .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
@@ -1717,8 +1723,8 @@ export default function ReportsViewer({
           {/* Header Row */}
           <div className="border-b-2 border-dashed border-stone-300 pb-3 mb-4 flex justify-between items-center">
             <div className="text-right">
-              <h2 className="text-lg font-black text-[#7BA100] leading-none mb-1">ممتاز حسین اینڈ سنز</h2>
-              <p className="text-[10px] text-stone-500 font-medium">پیسٹی سائیڈ و منڈی رپورٹ کارڈ پبلشر</p>
+              <h2 className="text-lg font-black text-[#7BA100] leading-none mb-1">{companyName}</h2>
+              <p className="text-[10px] text-stone-500 font-medium">{companyAddress || 'منڈی کھاتہ و کاروباری رپورٹس'}</p>
             </div>
             <button
               onClick={() => window.print()}
@@ -1818,7 +1824,7 @@ export default function ReportsViewer({
                   ? 'bg-emerald-50 border-emerald-300 text-emerald-800' 
                   : 'bg-rose-50 border-rose-300 text-rose-800'
               }`}>
-                <span>خالص نقصان / نفع کارروبار ممتاز حسین (Net Profit):</span>
+                <span>خالص نقصان / نفع کاروبار ({companyName}) (Net Profit):</span>
                 <span className="text-lg font-mono">
                   {plStats.isProfit ? '+' : ''}{formatCurrency(plStats.netProfit)}
                 </span>

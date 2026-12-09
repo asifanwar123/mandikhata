@@ -15,6 +15,8 @@ interface CustomerSupplierManagerProps {
   invoices?: MarketInvoice[];
   purchases?: PurchaseInvoice[];
   onAddReminder?: (rem: PromiseReminder) => void;
+  companyName?: string;
+  companyAddress?: string;
 }
 
 export default function CustomerSupplierManager({
@@ -29,7 +31,9 @@ export default function CustomerSupplierManager({
   payments = [],
   invoices = [],
   purchases = [],
-  onAddReminder
+  onAddReminder,
+  companyName = 'منڈی کھاتہ',
+  companyAddress = ''
 }: CustomerSupplierManagerProps) {
   
   // Basic Search
@@ -648,7 +652,7 @@ export default function CustomerSupplierManager({
             <h2 className="text-lg font-black text-stone-850">
               {type === 'Customer' ? 'فہرست خرید کنندگان بقایا وصولیاں رپورٹ' : 'سپلائرز کھاتہ جات ایڈوانس توازن لسٹ'}
             </h2>
-            <p className="text-[10px] text-stone-500">ممتاز حسین اینڈ سنز - لودھراں منڈی روڈ</p>
+            <p className="text-[10px] text-stone-500">{companyName}{companyAddress ? ` - ${companyAddress}` : ''}</p>
             <div className="flex justify-between font-semibold pt-1 text-stone-600 px-6">
               <span>تاریخ رپورٹ: {new Date().toLocaleDateString('ur-PK')}</span>
               <span>تعدادِ کھاتہ جات: {filteredAccounts.length}</span>
@@ -751,7 +755,7 @@ export default function CustomerSupplierManager({
                             /* Image 2 Supplier Layout: Address, Banam / Balance */
                             <>
                               <td className="p-2.5 text-stone-600 border-l border-stone-150 text-xs italic">
-                                {acc.address || 'لودھراں غلہ منڈی'}
+                                {acc.address || '---'}
                               </td>
                               <td className="p-2.5 text-left font-mono font-black border-l border-stone-150 w-36">
                                 <span className={isBanam ? 'text-indigo-700' : 'text-emerald-700'}>
@@ -837,7 +841,7 @@ export default function CustomerSupplierManager({
           </div>
 
           <div className="bg-stone-100 p-2.5 text-[10px] text-stone-400 flex justify-between rounded-b">
-            <span>سسٹم کھاتہ تصفیہ شیٹ | ممتاز حسین اینڈ سنز ممتاز لودھراں منڈی</span>
+            <span>سسٹم کھاتہ تصفیہ شیٹ | {companyName}</span>
             <button onClick={handleExportText} className="hover:underline flex items-center gap-1 cursor-pointer">
               <Download className="w-3 h-3" /> ایکسپورٹ ڈیٹا فائل
             </button>

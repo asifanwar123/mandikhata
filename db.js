@@ -1,10 +1,17 @@
-const { MongoClient } = require('mongodb');
+import 'dotenv/config';
+import {
+  connectMongoDB,
+  getMongoDb,
+  getMongoStatus,
+  isMongoConfigured,
+  closeMongoDB,
+} from './src/db/mongodb.js';
 
-const client = new MongoClient(process.env.MONGODB_URI);
-
-// Test the connection
-client.connect()
-  .then(() => console.log("Connected:", client.db().databaseName))
-  .catch(err => console.error("Connection error:", err));
-
-module.exports = client;
+export { connectMongoDB, getMongoDb, getMongoStatus, isMongoConfigured, closeMongoDB };
+export default {
+  connectMongoDB,
+  getMongoDb,
+  getMongoStatus,
+  isMongoConfigured,
+  closeMongoDB,
+};

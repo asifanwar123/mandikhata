@@ -593,6 +593,35 @@ async function startServer() {
     return res.status(200).json({ ok: true, tenantKey });
   });
 
+const CLEAN_SYSTEM_ACCOUNTS = [
+  { id: '10001', name: 'نقدی کھاتہ', englishName: 'Cash Account', type: 'Asset', subType: 'Cash', openingBalance: 0, balanceType: 'Dr' },
+  { id: '10002', name: 'بینک کھاتہ', englishName: 'Bank Account', type: 'Asset', subType: 'Bank', openingBalance: 0, balanceType: 'Dr' },
+  { id: '20001', name: 'فرضی فروخت کھاتہ', englishName: 'Suspense Sales', type: 'Revenue', subType: 'Sales', openingBalance: 0, balanceType: 'Cr' },
+  { id: '30001', name: 'ماہانہ کرایہ دکان و دفتر', englishName: 'Monthly Rent Shop', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '30002', name: 'بل بجلی و ٹیلی فون وغیرہ', englishName: 'Electricity & Utility Bills', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '30003', name: 'اخراجات برائے دوکان', englishName: 'Shop Expenses', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '30004', name: 'اخراجات برائے گھر', englishName: 'Domestic Expenses', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '30005', name: 'مارکیٹ فیس', englishName: 'Market Fee Expense', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '30101', name: 'نوٹ وغیرہ', englishName: 'General Notes Record', type: 'Equity', subType: 'Other', openingBalance: 0, balanceType: 'Cr' },
+  { id: '30661', name: 'مال بل کرایہ گاڑی', englishName: 'Vehicle Freight Carriage', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '30662', name: 'مال بل مزدوری', englishName: 'Labor charges', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '30663', name: 'مال بل ڈاک ٹیلیفون', englishName: 'Postage & Trunk Calls', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '30664', name: 'مال بل دیگر چارجز', englishName: 'Other Carriage Charges', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '80601', name: 'ابتدائی رقوم', englishName: 'Opening Balances Equity', type: 'Equity', subType: 'Capital', openingBalance: 0, balanceType: 'Cr' },
+  { id: '80602', name: 'تنخواہ کھاتہ', englishName: 'Salary Expense Account', type: 'Expense', subType: 'ExpenseHead', openingBalance: 0, balanceType: 'Dr' },
+  { id: '80651', name: 'اگراہی نقد', englishName: 'Cash Receivable Control', type: 'Asset', subType: 'Receivable', openingBalance: 0, balanceType: 'Dr' },
+  { id: '80652', name: 'اگراہی ادھار', englishName: 'Credit Receivable Control', type: 'Asset', subType: 'Receivable', openingBalance: 0, balanceType: 'Dr' },
+  { id: '80653', name: 'اگراہی کمیشن نقد', englishName: 'Commission Direct', type: 'Revenue', subType: 'Sales', openingBalance: 0, balanceType: 'Cr' },
+  { id: '80654', name: 'اگراہی کمیشن ادھار', englishName: 'Commission Outstanding', type: 'Revenue', subType: 'Sales', openingBalance: 0, balanceType: 'Cr' },
+  { id: '80655', name: 'اگراہی مارکیٹ فیس', englishName: 'Market Fee Collector Account', type: 'Liability', subType: 'Payable', openingBalance: 0, balanceType: 'Cr' },
+  { id: '80661', name: 'مال بل نقد', englishName: 'Cash Purchase Control', type: 'Expense', subType: 'Purchase', openingBalance: 0, balanceType: 'Dr' },
+  { id: '80662', name: 'مال بل', englishName: 'Trade Purchase Account', type: 'Expense', subType: 'Purchase', openingBalance: 0, balanceType: 'Dr' },
+  { id: '80663', name: 'مال بل کمیشن', englishName: 'Produce Commission Revenue', type: 'Revenue', subType: 'Sales', openingBalance: 0, balanceType: 'Cr' },
+  { id: '80664', name: 'مال بل مارکیٹ فیس', englishName: 'Market Commission Tax', type: 'Revenue', subType: 'Sales', openingBalance: 0, balanceType: 'Cr' },
+  { id: '80665', name: 'مال بل فرق', englishName: 'Shortage/Excess Diff Account', type: 'Expense', subType: 'Other', openingBalance: 0, balanceType: 'Dr' },
+  { id: '80666', name: 'مال بل کمیشن واپسی', englishName: 'Returned Commission', type: 'Expense', subType: 'Other', openingBalance: 0, balanceType: 'Dr' },
+];
+
   // List registered SaaS tenants from MongoDB (superadmin only)
   app.get('/api/db/tenants', requireAuth, async (req, res) => {
     if (req.auth?.role !== 'superadmin') {
@@ -648,6 +677,7 @@ async function startServer() {
         passwordHash = hashSecret(clean.passwordConfirm.trim());
       }
       delete clean.passwordConfirm;
+      delete clean.passwordHash;
 
       await col.updateOne(
         { companyId },
@@ -673,7 +703,7 @@ async function startServer() {
     return res.status(200).json({ ok: true, count: sanitizedIds.length });
   });
 
-  // Register a single tenant with hashed password in MongoDB
+  // Register a single tenant with hashed password in MongoDB + isolated empty tenant_states document
   app.post('/api/db/tenants/register', requireAuth, async (req, res) => {
     if (req.auth?.role !== 'superadmin') {
       return res.status(403).json({ error: 'Superadmin access required.' });
@@ -684,30 +714,122 @@ async function startServer() {
     }
 
     const clean = sanitizeForMongo(raw);
-    const plainPassword = typeof clean.passwordConfirm === 'string' ? clean.passwordConfirm.trim() : '';
-    if (plainPassword.length < 4) {
-      return res.status(400).json({ error: 'Tenant password must be at least 4 characters.' });
+    const companyId = String(clean.companyId).trim();
+    const cleanUsername = String(clean.username).trim();
+    const usernameLower = cleanUsername.toLowerCase();
+
+    if (!TENANT_KEY_REGEX.test(companyId)) {
+      return res.status(400).json({ error: 'Invalid companyId format.' });
     }
-    const passwordHash = hashSecret(plainPassword);
-    delete clean.passwordConfirm;
+    if (cleanUsername.length < 2 || cleanUsername.length > 64) {
+      return res.status(400).json({ error: 'Username must be between 2 and 64 characters.' });
+    }
+
+    const adminCfg = await getAdminConfig();
+    if (isAdminUsernameMatch(cleanUsername, adminCfg)) {
+      return res.status(409).json({ error: 'This username is reserved for Admin. Choose a different username.' });
+    }
+
+    const plainPassword = typeof clean.passwordConfirm === 'string' ? clean.passwordConfirm.trim() : '';
+    if (plainPassword.length < 4 || plainPassword.length > 128) {
+      return res.status(400).json({ error: 'Tenant password must be between 4 and 128 characters.' });
+    }
 
     const db = await getMongoDb();
-    if (db) {
+    if (!db) {
+      return res.status(503).json({ error: 'MongoDB is not connected. Cannot save new user.' });
+    }
+
+    const existingUser = await db.collection('app_tenants').findOne({
+      usernameLower,
+      companyId: { $ne: companyId },
+    });
+    if (existingUser) {
+      return res.status(409).json({ error: 'Username already exists. Choose a different username.' });
+    }
+
+    const passwordHash = hashSecret(plainPassword);
+    delete clean.passwordConfirm;
+    delete clean.passwordHash;
+
+    const now = new Date();
+    try {
       await db.collection('app_tenants').updateOne(
-        { companyId: String(clean.companyId) },
+        { companyId },
         {
           $set: {
             ...clean,
-            usernameLower: String(clean.username).trim().toLowerCase(),
+            companyId,
+            username: cleanUsername,
+            usernameLower,
             passwordHash,
-            updatedAt: new Date(),
+            updatedAt: now,
+          },
+          $setOnInsert: {
+            createdAt: clean.createdAt || now.toISOString().split('T')[0],
           },
         },
         { upsert: true }
       );
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err && err.code === 11000) {
+        return res.status(409).json({ error: 'Username or company already exists.' });
+      }
+      throw err;
     }
 
-    return res.status(200).json({ ok: true, companyId: clean.companyId });
+    // Create isolated empty state document for this tenant if it does not exist yet
+    const tenantKey = `tenant_${companyId}`;
+    const addressDisplay = [clean.address, clean.city].filter(Boolean).join('، ');
+    await db.collection('tenant_states').updateOne(
+      { tenantKey },
+      {
+        $setOnInsert: {
+          tenantKey,
+          accounts: CLEAN_SYSTEM_ACCOUNTS,
+          invoices: [],
+          purchases: [],
+          receipts: [],
+          payments: [],
+          expenses: [],
+          journals: [],
+          reminders: [],
+          settings: {
+            companyName: clean.companyName || cleanUsername,
+            companyAddress: addressDisplay,
+            companyPhone: clean.ownerPhone || '',
+            companyKhataYear: '2026-2027',
+            appLanguage: clean.preferredLanguage || 'Urdu',
+            appTheme: 'Default',
+            showCurrencySign: true,
+            currencySymbol: clean.preferredCurrency === 'USD' ? 'US $' : 'Rs',
+            taxRate: 2,
+          },
+          updatedAt: now,
+        },
+      },
+      { upsert: true }
+    );
+
+    const safeTenant = {
+      ...clean,
+      companyId,
+      username: cleanUsername,
+      usernameLower,
+      passwordConfirm: '••••••••',
+    };
+    const tenantToken = signSessionToken({
+      role: 'tenant',
+      tenantId: companyId,
+      username: cleanUsername,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      companyId,
+      tenantToken,
+      tenant: safeTenant,
+    });
   });
 
   app.use('/api', (_req, res) => {

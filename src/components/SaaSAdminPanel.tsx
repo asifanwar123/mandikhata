@@ -18,6 +18,7 @@ interface SaaSAdminPanelProps {
   onClose: () => void;
   authToken?: string | null;
   onAdminTokenUpdated?: (token: string, username: string) => void;
+  onSwitchWorkspace?: (tenant: RegisteredCompany) => void;
 }
 
 interface SaaSPlan {
@@ -101,7 +102,8 @@ export default function SaaSAdminPanel({
   setCurrentTab,
   onClose,
   authToken,
-  onAdminTokenUpdated
+  onAdminTokenUpdated,
+  onSwitchWorkspace
 }: SaaSAdminPanelProps) {
   const [activeTab, setActiveTab] = useState<'tenants' | 'payments' | 'plans' | 'provisioning' | 'schema' | 'security'>('tenants');
   const [credCurrentSecret, setCredCurrentSecret] = useState('');
@@ -111,64 +113,31 @@ export default function SaaSAdminPanel({
   const [credStatusMsg, setCredStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isUpdatingCreds, setIsUpdatingCreds] = useState(false);
   
-  // Custom states
+  // Real stored payments & provisioning logs (no hardcoded demo entries)
   const [saasPayments, setSaasPayments] = useState<SaasPayment[]>(() => {
     const saved = localStorage.getItem('saas_payments');
-    if (saved) return JSON.parse(saved);
-    // Seed standard high-fidelity mock payments
-    return [
-      {
-        id: 'PAY-8921',
-        companyId: 'COMP-17181029',
-        companyName: 'مقبول حسین اینڈ کمپنی',
-        ownerName: 'مقبول حسین',
-        ownerPhone: '03001234567',
-        method: 'EasyPaisa',
-        amount: 3500,
-        status: 'pending_review',
-        referenceNo: 'TXN82718911',
-        paymentDate: '2026-06-18',
-        planId: 'growth'
-      },
-      {
-        id: 'PAY-9041',
-        companyId: 'COMP-17181044',
-        companyName: 'لودھراں فروٹ ایجنسی',
-        ownerName: 'حاجی قاسم',
-        ownerPhone: '03017772211',
-        method: 'Raast / Bank Transfer',
-        amount: 8000,
-        status: 'pending_review',
-        referenceNo: 'IBFT90128912',
-        paymentDate: '2026-06-17',
-        planId: 'enterprise'
-      },
-      {
-        id: 'PAY-7721',
-        companyId: 'COMP-17181001',
-        companyName: 'علی اینڈ برادرز کمیشن ایجنٹ',
-        ownerName: 'رحمت علی',
-        ownerPhone: '03457182910',
-        method: 'JazzCash',
-        amount: 1500,
-        status: 'confirmed',
-        referenceNo: 'TXN11228399',
-        paymentDate: '2026-06-14',
-        planId: 'starter'
-      }
-    ];
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((p: any) => !['PAY-8921', 'PAY-9041', 'PAY-7721'].includes(p?.id));
+        }
+      } catch {}
+    }
+    return [];
   });
 
   const [provisioningLogs, setProvisioningLogs] = useState<ProvisioningEvent[]>(() => {
     const saved = localStorage.getItem('saas_provisioning_logs');
-    if (saved) return JSON.parse(saved);
-    return [
-      { id: 'LOG-001', timestamp: '2026-06-18 10:11:45', companyName: 'مقبول حسین اینڈ کمپنی', event: 'ان پٹ یوزر اکاؤنٹ ویلیڈیشن اور منڈی کمپنی سلگ (maqbool-hussein-co) تشکیل دیا گیا۔', status: 'success' },
-      { id: 'LOG-002', timestamp: '2026-06-18 10:11:46', companyName: 'مقبول حسین اینڈ کمپنی', event: 'نیا آئسولیٹڈ ڈیٹا بیس (tenant_maqbool_co) بن مائگریشن مینوئل رن ہو گیا۔', status: 'success' },
-      { id: 'LOG-003', timestamp: '2026-06-18 10:11:47', companyName: 'مقبول حسین اینڈ کمپنی', event: 'ڈیفالٹ اردو کمیشن اکاؤنٹس لسٹ اور ترتیبات کامیابی سے پاپولیٹ کر دی گئیں۔', status: 'success' },
-      { id: 'LOG-004', timestamp: '2026-06-17 14:22:10', companyName: 'لودھراں فروٹ ایجنسی', event: 'صارف کے کوائف کا اندارج مکمل۔ سلگ (lodhran-fruit-agency) تشکیل شد۔', status: 'success' },
-      { id: 'LOG-005', timestamp: '2026-06-17 14:22:12', companyName: 'لودھراں فروٹ ایجنسی', event: 'ٹول کٹ ڈیٹا بیس (tenant_lodhran_fruit) تشکیل شدہ ڈیٹا بیس اسکیما کامیابی سے مائگریٹ۔', status: 'success' },
-    ];
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((l: any) => !['LOG-001', 'LOG-002', 'LOG-003', 'LOG-004', 'LOG-005'].includes(l?.id));
+        }
+      } catch {}
+    }
+    return [];
   });
 
   const [plans, setPlans] = useState<SaaSPlan[]>(() => {
@@ -257,134 +226,121 @@ export default function SaaSAdminPanel({
 
   // Switch workspace shortcut
   const handleSwitchWorkspace = (t: RegisteredCompany) => {
-    setCurrentTenantId(t.companyId);
-    setIsAuthenticated(true);
-    setUsername(t.ownerName);
-    setCurrentTab('dashboard');
+    if (onSwitchWorkspace) {
+      onSwitchWorkspace(t);
+    } else {
+      setCurrentTenantId(t.companyId);
+      setIsAuthenticated(true);
+      setUsername(t.ownerName);
+      setCurrentTab('dashboard');
+    }
     onClose();
     alert(`آپ کا ورک اسپیس کامیابی سے تبدیل ہو کر "${t.companyName}" کے فلیٹ کے لیے مخصوص ہو چکا ہے۔`);
   };
 
-  // Simulated live onboarding pipeline
-  const runOnboardingOrchestrator = (form: any) => {
+  // Real MongoDB tenant provisioning pipeline
+  const runOnboardingOrchestrator = async (form: any) => {
     const slug = form.companyName.toLowerCase().trim()
-      .replace(/[\s\W_]+/g, '-') // replace spaces and special chars
-      .replace(/^-+|-+$/g, '');  // trim dashes
+      .replace(/[\s\W_]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'tenant';
 
     setOrchestratorProgress({
       isOpen: true,
       companyName: form.companyName,
       step: 1,
-      logs: [`[PROVISIONING START] Launching Orchestrator pipeline for "${form.companyName}"...`],
+      logs: [`[PROVISIONING START] Registering "${form.companyName}" in MongoDB...`],
       complete: false
     });
 
-    const pipelineSteps = [
-      {
-        step: 1,
-        desc: `سلگ کی تصدیق اور تصادم کی جانچ: سلگ "${slug}" اوکے پایا گیا۔ کسی دوسری کمپنی سے مماثلت نہیں ہے۔`,
-        delay: 800
-      },
-      {
-        step: 2,
-        desc: `پروگرامنگ مینو کے تحت خودکار MongoDB ٹیننٹ کلیکشن و اسٹیٹ ڈاکومنٹ تخلیق: "tenant_states / tenant_${slug.replace(/-/g, '_')}" کامیابی سے تیار ہو گیا۔`,
-        delay: 1500
-      },
-      {
-        step: 3,
-        desc: `MongoDB انڈیکسز اور بنیادی دستاویزات (accounts, invoices, journals, settings) محفوظ طریقے سے ترتیب دی گئیں۔`,
-        delay: 1200
-      },
-      {
-        step: 4,
-        desc: `ڈیفالٹ اردو کھاتہ جات، منڈی سبزی و فروٹ آئٹمز، اور اردو لغت کی ترتیبات کامیابی سے سیڈ (Seed) کر دی گئیں۔`,
-        delay: 1000
-      },
-      {
-        step: 5,
-        desc: `ماسٹر کلاؤڈ کمپنی ہولڈنگ لسٹ ("companies") میں ایک ریکارڈ بطور ٹرائل درج کر دیا گیا۔`,
-        delay: 800
-      },
-      {
-        step: 6,
-        desc: `نئے سیکیورٹی ٹوکن اور مستقل 12 ہندسی لائسنس کی جاری کر دی گئی: "MK-${Math.floor(1000+Math.random()*9000)}-${Math.floor(1000+Math.random()*9000)}-${Math.floor(1000+Math.random()*9000)}"`,
-        delay: 900
-      },
-      {
-        step: 7,
-        desc: `واٹس ایپ پر لاگ ان لنکس اور عارضی پاس ورڈ کی خودکار ترسیل کی گئی: +92${form.ownerPhone.replace(/^0/, '')}`,
-        delay: 1000
-      }
-    ];
+    const generatedId = `COMP-${Date.now()}`;
+    const generatedLicense = `MK-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-    let currentStepIdx = 0;
-
-    const executeNextStep = () => {
-      if (currentStepIdx < pipelineSteps.length) {
-        const item = pipelineSteps[currentStepIdx];
-        setTimeout(() => {
-          setOrchestratorProgress(prev => ({
-            ...prev,
-            step: item.step,
-            logs: [...prev.logs, `✓ [مرحلہ ${item.step}/7]: ${item.desc}`]
-          }));
-          currentStepIdx++;
-          executeNextStep();
-        }, item.delay);
-      } else {
-        // Complete onboarding
-        setTimeout(() => {
-          const generatedId = `COMP-${Date.now()}`;
-          const generatedLicense = `MK-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`;
-          
-          const newCompanyObj: RegisteredCompany = {
-            companyId: generatedId,
-            companyName: form.companyName.trim(),
-            businessType: form.businessType,
-            address: form.address.trim() || 'سبزی منڈی لودھراں',
-            city: form.city.trim() || 'لودھراں',
-            country: 'پاکستان',
-            ownerName: form.ownerName.trim(),
-            ownerPhone: form.ownerPhone.trim(),
-            emailAddress: form.emailAddress.trim() || 'info@mandi.com',
-            username: form.username.trim() || `user_${Date.now().toString().slice(-4)}`,
-            passwordConfirm: form.passwordConfirm.trim() || '1234',
-            subscriptionPlan: form.plan,
-            subscriptionCode: generatedLicense,
-            createdAt: new Date().toISOString().split('T')[0],
-            licenseCode: generatedLicense,
-            activationDate: new Date().toISOString().split('T')[0],
-            expiryDate: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString().split('T')[0], // 30 days
-            plan: form.plan,
-            status: form.status as any,
-            preferredLanguage: 'Urdu',
-            preferredCurrency: 'PKR',
-          };
-
-          setTenants(prev => [...prev, newCompanyObj]);
-
-          const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
-          setProvisioningLogs(prev => [
-            {
-              id: `LOG-${Date.now()}`,
-              timestamp,
-              companyName: form.companyName,
-              event: `نیا ساس کلاؤڈ منڈی کمپنی اکاؤنٹ (سلگ: ${slug}) خودکار مواصلاتی پائپ لائن سے کامیابی سے انسٹال کر دیا گیا ہے۔`,
-              status: 'success'
-            },
-            ...prev
-          ]);
-
-          setOrchestratorProgress(prev => ({
-            ...prev,
-            complete: true,
-            logs: [...prev.logs, `🎉 [کامیابی]: نیا ورچوئل ڈیٹا بیس اور ساس سسٹم مکمل فعال ہو گیا ہے!`]
-          }));
-        }, 800);
-      }
+    const newCompanyObj: RegisteredCompany = {
+      companyId: generatedId,
+      companyName: form.companyName.trim(),
+      businessType: form.businessType,
+      address: form.address.trim() || '',
+      city: form.city.trim() || '',
+      country: 'پاکستان',
+      ownerName: form.ownerName.trim(),
+      ownerPhone: form.ownerPhone.trim(),
+      emailAddress: form.emailAddress.trim() || '',
+      username: form.username.trim(),
+      passwordConfirm: form.passwordConfirm.trim(),
+      subscriptionPlan: form.plan,
+      subscriptionCode: generatedLicense,
+      createdAt: new Date().toISOString().split('T')[0],
+      licenseCode: generatedLicense,
+      activationDate: new Date().toISOString().split('T')[0],
+      expiryDate: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString().split('T')[0],
+      plan: form.plan,
+      status: form.status as any,
+      preferredLanguage: 'Urdu',
+      preferredCurrency: 'PKR',
     };
 
-    executeNextStep();
+    try {
+      if (!authToken) {
+        throw new Error('ایڈمن سیشن ٹوکن موجود نہیں ہے۔ براہ کرم دوبارہ پن تصدیق کریں۔');
+      }
+
+      setOrchestratorProgress(prev => ({
+        ...prev,
+        step: 2,
+        logs: [...prev.logs, `✓ [مرحلہ 1/3]: یوزر کریڈنشلز (${newCompanyObj.username}) کی تصدیق و ہیشنگ جاری ہے...`]
+      }));
+
+      const res = await fetch('/api/db/tenants/register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(newCompanyObj),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'MongoDB میں صارف محفوظ نہیں ہو سکا۔');
+      }
+
+      const savedTenant: RegisteredCompany = data.tenant || { ...newCompanyObj, passwordConfirm: '••••••••' };
+
+      setOrchestratorProgress(prev => ({
+        ...prev,
+        step: 3,
+        logs: [
+          ...prev.logs,
+          `✓ [مرحلہ 2/3]: MongoDB کلیکشن "app_tenants" میں یوزرنیم و ہیش شدہ پاس ورڈ محفوظ ہو گیا۔`,
+          `✓ [مرحلہ 3/3]: الگ تھلگ "tenant_${generatedId}" ڈیٹا ڈاکومنٹ (بغیر کسی ڈیمو ڈیٹا کے) تیار ہو گیا۔`,
+          `🎉 [کامیابی]: نیا صارف اب اپنے یوزرنیم (${newCompanyObj.username}) اور پاس ورڈ سے لاگ ان کر سکتا ہے!`
+        ],
+        complete: true,
+      }));
+
+      setTenants(prev => [...prev, savedTenant]);
+
+      const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      setProvisioningLogs(prev => [
+        {
+          id: `LOG-${Date.now()}`,
+          timestamp,
+          companyName: form.companyName,
+          event: `نیا صارف (${newCompanyObj.username}) اور الگ MongoDB ورک اسپیس (tenant_${generatedId}, slug: ${slug}) محفوظ ہو گیا۔`,
+          status: 'success'
+        },
+        ...prev
+      ]);
+      return true;
+    } catch (err: any) {
+      const msg = err?.message || 'سرور یا MongoDB سے رابطہ ناکام رہا۔';
+      setOrchestratorProgress(prev => ({
+        ...prev,
+        logs: [...prev.logs, `❌ [خرابی]: ${msg}`],
+        complete: true,
+      }));
+      alert(`یوزر محفوظ نہیں ہو سکا: ${msg}`);
+      return false;
+    }
   };
 
   // New Tenant Form controls
@@ -403,29 +359,33 @@ export default function SaaSAdminPanel({
     status: 'trial'
   });
 
-  const handleCreateTenant = (e: React.FormEvent) => {
+  const handleCreateTenant = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newFormState.companyName.trim() || !newFormState.ownerName.trim()) {
-      alert('براہ کرم تمام لازمی فیلڈز پُر کریں!');
+    if (!newFormState.companyName.trim() || !newFormState.ownerName.trim() || !newFormState.username.trim()) {
+      alert('براہ کرم کمپنی نام، مالک نام اور یوزرنیم پُر کریں!');
       return;
     }
-    // Launch orchestrator pipeline!
-    runOnboardingOrchestrator(newFormState);
+    if (newFormState.passwordConfirm.trim().length < 4) {
+      alert('پاس ورڈ کم از کم 4 حروف کا ہونا ضروری ہے۔');
+      return;
+    }
     setIsNewFormVisible(false);
-    // resetting
-    setNewFormState({
-      companyName: '',
-      businessType: 'Sabzi Mandi Commission Agent',
-      address: '',
-      city: '',
-      ownerName: '',
-      ownerPhone: '',
-      emailAddress: '',
-      username: '',
-      passwordConfirm: '',
-      plan: 'Basic',
-      status: 'trial'
-    });
+    const savedOk = await runOnboardingOrchestrator(newFormState);
+    if (savedOk) {
+      setNewFormState({
+        companyName: '',
+        businessType: 'Sabzi Mandi Commission Agent',
+        address: '',
+        city: '',
+        ownerName: '',
+        ownerPhone: '',
+        emailAddress: '',
+        username: '',
+        passwordConfirm: '',
+        plan: 'Basic',
+        status: 'trial'
+      });
+    }
   };
 
   // Financial Stats summary for MRR / SaaS Dashboard
@@ -822,7 +782,7 @@ export default function SaaSAdminPanel({
                 </table>
               </div>
 
-              {/* Simulated Paper Receipt Renderer */}
+              {/* Payment Receipt Summary Card */}
               <div className="bg-gradient-to-br from-stone-900 to-indigo-950 p-4 rounded-xl border border-stone-800 text-white relative flex flex-col justify-between shadow-lg">
                 <div className="absolute top-3 left-3 flex gap-1">
                   <span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
@@ -837,52 +797,46 @@ export default function SaaSAdminPanel({
                     <span className="text-[9px] font-sans text-stone-400">ریئل ٹائم کسٹمر رسید پائپ لائن</span>
                   </div>
 
-                  <div className="bg-stone-950/60 p-4 border border-white/5 rounded-lg space-y-3 font-mono text-[10px]">
-                    <div className="flex justify-between border-b border-white/5 pb-1">
-                      <span className="text-stone-400">Transaction ID</span>
-                      <span className="font-bold text-emerald-400">TXN82718911</span>
+                  {saasPayments.length > 0 ? (
+                    <div className="bg-stone-950/60 p-4 border border-white/5 rounded-lg space-y-3 font-mono text-[10px]">
+                      <div className="flex justify-between border-b border-white/5 pb-1">
+                        <span className="text-stone-400">Transaction ID</span>
+                        <span className="font-bold text-emerald-400">{saasPayments[0].referenceNo}</span>
+                      </div>
+                      <div className="flex justify-between border-b border-white/5 pb-1">
+                        <span className="text-stone-400">Status</span>
+                        <span className="text-emerald-400 uppercase">{saasPayments[0].status}</span>
+                      </div>
+                      <div className="flex justify-between border-b border-white/5 pb-1">
+                        <span className="text-stone-400">Company</span>
+                        <span className="font-bold">{saasPayments[0].companyName}</span>
+                      </div>
+                      <div className="flex justify-between border-b border-white/5 pb-1">
+                        <span className="text-stone-400">Sender Phone</span>
+                        <span className="font-bold">{saasPayments[0].ownerPhone}</span>
+                      </div>
+                      <div className="flex justify-between border-b border-white/5 pb-1">
+                        <span className="text-stone-400">Amount</span>
+                        <span className="font-black text-rose-400">PKR {saasPayments[0].amount.toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-stone-400">Method</span>
+                        <span className="font-bold text-indigo-300">{saasPayments[0].method}</span>
+                      </div>
                     </div>
-                    <div className="flex justify-between border-b border-white/5 pb-1">
-                      <span className="text-stone-400">Status</span>
-                      <span className="text-emerald-400 flex items-center gap-1">SUCCESSFUL <Check className="w-3 h-3" /></span>
+                  ) : (
+                    <div className="bg-stone-950/60 p-6 border border-white/5 rounded-lg text-center text-xs text-stone-400">
+                      ابھی کوئی ادائیگی کی رسید قطار میں موجود نہیں ہے۔
                     </div>
-                    <div className="flex justify-between border-b border-white/5 pb-1">
-                      <span className="text-stone-400">Beneficiary</span>
-                      <span className="font-bold">MandiKhata Cloud Admin</span>
-                    </div>
-                    <div className="flex justify-between border-b border-white/5 pb-1">
-                      <span className="text-stone-400">Sender Account</span>
-                      <span className="font-bold">0300-1234567</span>
-                    </div>
-                    <div className="flex justify-between border-b border-white/5 pb-1">
-                      <span className="text-stone-400">Amount</span>
-                      <span className="font-black text-rose-400">PKR 3,500.00</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-stone-400">SaaS Plan Upgrade</span>
-                      <span className="font-bold text-indigo-300">Growth Month Plan</span>
-                    </div>
-                  </div>
+                  )}
 
                   <div className="bg-amber-950/20 p-3 border border-amber-500/25 rounded-md text-[9px] text-amber-200 leading-relaxed font-sans">
                     <p className="font-bold flex items-center gap-1 text-amber-300">
                       <Info className="w-3.5 h-3.5 text-amber-300" />
-                      <span>رسید تصدیق کا طریقہ کار (WhatsApp integration):</span>
+                      <span>رسید تصدیق کا طریقہ کار:</span>
                     </p>
-                    <p className="mt-1">صارف جیسے ہی مینوئل رسید واٹس ایپ اسکرین شاٹ اپلوڈ کریں گے تو Meta Cloud API کے ذریعے اس پینل پر ظاہر ہوگا۔ تصدیق کے بعد اکاؤنٹ خودکار طور پر چالو ہوجائے گا۔</p>
+                    <p className="mt-1">نئی ادائیگی موصول ہونے پر آپ یہاں سے تصدیق کر کے صارف کا سبسکرپشن پلان فعال کر سکتے ہیں۔</p>
                   </div>
-                </div>
-
-                <div className="text-center pt-3 mt-4 border-t border-indigo-500/20">
-                  <a
-                    href="https://wa.me/923026834300?text=Hi!+Please+verify+my+MandiKhata+payment+receipt+TXN82718911"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 bg-green-600 hover:bg-green-700 text-white px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer"
-                  >
-                    <Send className="w-3 h-3" />
-                    <span>کسٹمر مینوئل واٹس ایپ چیٹ اوپن کریں</span>
-                  </a>
                 </div>
 
               </div>

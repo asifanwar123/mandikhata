@@ -9,6 +9,8 @@ interface LedgerViewerProps {
   invoices?: MarketInvoice[];
   purchases?: PurchaseInvoice[];
   onClose?: () => void;
+  companyName?: string;
+  companyAddress?: string;
 }
 
 export default function LedgerViewer({
@@ -17,7 +19,9 @@ export default function LedgerViewer({
   initialSelectedAccountId = '',
   invoices = [],
   purchases = [],
-  onClose
+  onClose,
+  companyName = 'منڈی کھاتہ',
+  companyAddress = ''
 }: LedgerViewerProps) {
   
   const [selectedAccountId, setSelectedAccountId] = useState(
@@ -270,10 +274,10 @@ export default function LedgerViewer({
           <div className="bg-stone-50 p-4 border-b-2 border-stone-200 text-center space-y-1">
             <div className="flex justify-between items-center px-2">
               <span className="text-[10px] text-stone-400 font-mono">2.10.3</span>
-              <h2 className="text-xl font-black text-stone-850">حساباتِ ممتاز حسین اینڈ سنز لیجر رپورٹ</h2>
+              <h2 className="text-xl font-black text-stone-850">حساباتِ {companyName} لیجر رپورٹ</h2>
               <div className="w-12"></div>
             </div>
-            <p className="text-xs text-[#7BA100] font-bold">لودھراں غلہ ومٹی منڈی الائیڈ روڈ</p>
+            <p className="text-xs text-[#7BA100] font-bold">{companyAddress || 'ڈیجیٹل منڈی کھاتہ سسٹم'}</p>
             <div className="flex justify-between text-[11px] text-stone-600 font-semibold px-4 pt-2">
               <span>تاریخ اجرا: {new Date().toLocaleDateString('ur-PK')}</span>
               <span>رپورٹ کھاتہ نمبر: <strong className="font-mono text-stone-800">{selectedAccountId}</strong></span>
@@ -420,7 +424,7 @@ export default function LedgerViewer({
 
           {/* Fine print footer info */}
           <div className="bg-stone-100 p-2 text-[10px] text-stone-400 flex justify-between items-center px-4">
-            <span>رپورٹ دفتری کھاتہ جات ممتاز حسین اینڈ سنز سے مطابقت رکھتی ہے۔</span>
+            <span>رپورٹ دفتری کھاتہ جات {companyName} سے مطابقت رکھتی ہے۔</span>
             <span>Mandi Khata Enterprise Suite</span>
           </div>
 
